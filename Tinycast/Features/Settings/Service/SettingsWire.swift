@@ -65,8 +65,8 @@ enum MCPSettingsCall: Codable, Sendable {
 
 enum BackupSettingsCall: Codable, Sendable {
     case prepare(URL)
-    case apply(UUID, Set<BackupCategory>)
-    case export(URL, Set<BackupCategory>)
+    case apply(UUID, Set<BackupCategory>, passphrase: String)
+    case export(URL, Set<BackupCategory>, passphrase: String, save: Bool)
     case importRaycast(URL, passphrase: String, options: RaycastImportOptions)
 }
 

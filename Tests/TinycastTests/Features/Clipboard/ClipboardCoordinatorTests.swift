@@ -1,5 +1,5 @@
 import AppKit
-import SQLite3
+import SQLCipher
 import Testing
 
 @testable import Tinycast
@@ -213,10 +213,8 @@ extension ClipboardSuite {
         }
 
         private func execute(_ sql: String) throws {
-            var db: OpaquePointer?
-            let opened = sqlite3_open(store.dbURL.path, &db)
+            let db = try store.database.open()
             defer { sqlite3_close(db) }
-            try #require(opened == SQLITE_OK)
             try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
         }
     }

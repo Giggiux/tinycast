@@ -1,5 +1,5 @@
 import Foundation
-import SQLite3
+import SQLCipher
 import Testing
 
 @testable import Tinycast
@@ -9,7 +9,7 @@ extension ClipboardSuite.ClipboardTextTests {
         let (store, invoice) = try history()
         #expect(!store.textSearchEnabled)
         #expect(store.nextExtractionItem() == nil)
-        #expect(try !Self.hasExtractionTable(at: store.dbURL))
+        #expect(try !Self.hasExtractionTable(at: store))
         #expect(store.search("invoice", filter: .all).first?.id == invoice.id)
     }
 
@@ -146,10 +146,9 @@ extension ClipboardSuite.ClipboardTextTests {
         return (store, invoice)
     }
 
-    private static func hasExtractionTable(at url: URL) throws -> Bool {
-        var db: OpaquePointer?
+    private static func hasExtractionTable(at store: ClipboardStore) throws -> Bool {
+        let db = try store.database.open()
         defer { sqlite3_close_v2(db) }
-        try #require(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
         let query = "SELECT name FROM sqlite_master WHERE name = 'item_text'"

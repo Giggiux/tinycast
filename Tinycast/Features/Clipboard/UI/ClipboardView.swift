@@ -1,3 +1,4 @@
+import ClipboardPrivacy
 import AppKit
 import SwiftUI
 
@@ -63,7 +64,7 @@ struct ClipboardList: View {
                             ClipboardRow(
                                 item: item, selected: item.id == selectedID,
                                 imageURL: store.imageURL(for: item),
-                                ownsImage: store.ownsImage(of: item), slot: slot
+                                cipher: store.ownsImage(of: item) ? store.imageCipher : nil, slot: slot
                             )
                             .selectionFrame(item.id == selectedID)
                             .contentShape(Rectangle())
@@ -130,7 +131,7 @@ private struct ClipboardRow: View {
     let item: ClipboardItem
     let selected: Bool
     let imageURL: URL?
-    let ownsImage: Bool
+    let cipher: ClipboardImages?
     /// This row's ⌘-digit, or nil when it is not among the first ten visible pins.
     let slot: Character?
     @State private var hovered = false
@@ -189,7 +190,7 @@ private struct ClipboardRow: View {
                 Image(nsImage: IconCache.symbolIcon(named: "doc.text")).resizable()
             }
         case .image:
-            AsyncThumbnail(url: imageURL, maxPixel: 64, source: .image(derived: ownsImage)) { image in
+            AsyncThumbnail(url: imageURL, maxPixel: 64, source: .image(cipher)) { image in
                 image
                     .resizable()
                     .scaledToFill()
@@ -228,7 +229,7 @@ private struct ClipboardRow: View {
 /// ImageIO for a blob we hold; QuickLook for a referenced file, which may be any type.
 private enum ThumbnailSource {
     /// `derived` only for a blob we hold, so no copy is ever written beside someone else's file.
-    case image(derived: Bool)
+    case image(ClipboardImages?)
     case file
 
     func cached(_ url: URL, maxPixel: CGFloat) -> NSImage? {
@@ -240,9 +241,9 @@ private enum ThumbnailSource {
 
     func loadAsync(_ url: URL, maxPixel: CGFloat) async -> NSImage? {
         switch self {
-        case .image(let derived):
+        case .image(let cipher):
             return await ImageThumbnail.loadAsync(
-                url, maxPixel: maxPixel, copyingWith: derived ? HelperExecutable.clipboard : nil)
+                url, maxPixel: maxPixel, copyingWith: cipher == nil ? nil : HelperExecutable.clipboard, cipher: cipher)
         case .file: return await FilePreviewThumbnail.loadAsync(url, maxPixel: maxPixel)
         }
     }
@@ -253,7 +254,7 @@ private struct AsyncThumbnail<Content: View, Placeholder: View>: View {
     let url: URL?
     let maxPixel: CGFloat
     /// Not nested here: the off-main decode would carry this view's isolated `View` conformances.
-    var source: ThumbnailSource = .image(derived: false)
+    var source: ThumbnailSource = .image(nil)
     @ViewBuilder let content: (Image) -> Content
     @ViewBuilder let placeholder: () -> Placeholder
 
@@ -293,7 +294,9 @@ struct ClipboardPreview: View {
             VStack(alignment: .leading, spacing: 0) {
                 content(for: item)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                ClipboardInfoSection(item: item, imageURL: store.imageURL(for: item))
+                ClipboardInfoSection(
+                    item: item, imageURL: store.imageURL(for: item),
+                    cipher: store.ownsImage(of: item) ? store.imageCipher : nil)
             }
             .padding(.horizontal, 12)
         } else {
@@ -318,7 +321,7 @@ struct ClipboardPreview: View {
         case .image:
             AsyncThumbnail(
                 url: store.imageURL(for: item), maxPixel: metrics.size.clipboardPreviewPixel,
-                source: .image(derived: store.ownsImage(of: item))
+                source: .image(store.ownsImage(of: item) ? store.imageCipher : nil)
             ) { image in
                 image
                     .resizable()
@@ -345,6 +348,7 @@ private struct ClipboardInfoSection: View {
     @Environment(\.metrics) private var metrics
     let item: ClipboardItem
     let imageURL: URL?
+    let cipher: ClipboardImages?
 
     @State private var details = Details()
 
@@ -471,6 +475,7 @@ private struct ClipboardInfoSection: View {
     private func loadDetails() async {
         // Only a text entry: a file's `text` is its path, and counting its words says nothing.
         let text = item.kind == .text ? item.text : nil
+        let cipher = self.cipher
         let url = imageURL
         let filePath = item.filePath
         details = await Task.detached(priority: .userInitiated) {
@@ -479,7 +484,12 @@ private struct ClipboardInfoSection: View {
                 details.characters = text.count
                 details.words = Self.wordCount(text)
             }
-            if let url {
+            if let url, let cipher {
+                if let bytes = try? cipher.read(url) {
+                    details.pixelSize = ImageThumbnail.pixelSize(of: bytes)
+                    details.fileBytes = bytes.count
+                }
+            } else if let url {
                 details.pixelSize = ImageThumbnail.pixelSize(of: url)
                 details.fileBytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
             }

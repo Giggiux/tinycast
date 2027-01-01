@@ -7,6 +7,11 @@ extension ClipDragPayload {
     /// A link writes two types from one item, so the receiver takes whichever it reads.
     var dragItem: RowDragItem {
         switch self {
+        case .image(let url, let bytes):
+            let item = NSPasteboardItem()
+            item.setData(bytes, forType: .png)
+            let tile = ImageThumbnail.cached(url, maxPixel: Self.previewPixel)
+            return RowDragItem(writer: item, image: tile ?? NSImage(data: bytes) ?? NSImage())
         case .file(let url):
             let tile =
                 ImageThumbnail.cached(url, maxPixel: Self.previewPixel)

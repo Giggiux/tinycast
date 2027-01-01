@@ -13,9 +13,8 @@ reach other apps, and re-enabling registers them again.
 ## Invariants
 
 - **Quicklinks are authored data, and their store never deletes.** A database that will not open is
-  **reported, never discarded**: `ClipboardStore`'s delete-and-recreate is only sound because history is
-  regenerable, and a link library is not. The database lives in **Application Support**, not Caches.
-- **`Model/` stays Foundation-only (plus SQLite3) and pure** for `QuicklinkTests`; the home directory is
+  **reported, never discarded**. The database lives in Application Support.
+- **`Model/` stays Foundation-only (plus the SQLCipher SQLite API) and pure** for `QuicklinkTests`; the home directory is
   injected, never read. `Service/QuicklinkLauncher` owns every `NSWorkspace` call.
 - **Drawing an argument field reads nothing.** The header's chips come from
   `SnippetTemplateEngine.declaredArguments(in:)`, a parse of the template alone, so moving the
@@ -249,13 +248,11 @@ successful save confirms with a HUD: "Quicklink created", or "Quicklink saved" f
 ~/Library/Application Support/<bundle-id>/quicklinks.sqlite3
 ```
 
-Quicklinks are **authored data**, which decides the one way `QuicklinkStore` differs from
-`ClipboardStore`. They are neighbours in Application Support, and otherwise mirror each other (WAL,
-prepared statements, an `isolated deinit`):
+Quicklinks use the same SQLite library as clipboard history to keep one implementation of the
+C API in the app. Only the clipboard supplies a key. The Quicklinks file remains ordinary SQLite.
 
-- **A database that won't open is never deleted.** `ClipboardStore` discards and recreates a corrupt
-  file because a history is captured rather than authored; doing that here would destroy the user's
-  library. The store publishes `isAvailable == false`, every mutation refuses with
+- **A database that won't open is never deleted.** The store publishes `isAvailable == false`,
+  every mutation refuses with
   `QuicklinkError.storageUnavailable`, and the pane says so. `QuicklinkTests` asserts the
   file survives byte-for-byte.
 - **A read must return a complete library.** A failed query or an unreadable row keeps the last

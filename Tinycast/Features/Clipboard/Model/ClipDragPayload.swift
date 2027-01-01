@@ -2,6 +2,7 @@ import Foundation
 
 enum ClipDragPayload: Equatable, Sendable {
     case file(URL)
+    case image(URL, Data)
     /// A browser reads `public.url`, a text field reads the string.
     case link(URL, String)
     case text(String)

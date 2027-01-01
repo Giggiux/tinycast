@@ -10,9 +10,10 @@ struct BackupClipboardItem: Codable, Sendable, Equatable {
 
     var kind: Kind
     var text: String?
-    /// A filename inside the bundle's `clipboard/images/`, never a path.
+    /// A basename, never a path.
     var imageName: String?
     var createdAt: Date
     var sourceBundleID: String?
     var pinnedAt: Date?
+    var imageData: Data?
 }

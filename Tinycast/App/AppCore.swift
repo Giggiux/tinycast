@@ -17,7 +17,11 @@ final class AppCore {
     let roomParking = RoomParkingLedger(
         fileURL: AppPaths.applicationSupport().appendingPathComponent("room-parking.json"))
     let roomSession = RoomSession()
-    let clipboardStore = ClipboardStore(opensDatabase: ProcessRole.current == .main)
+    #if TINYCAST_UI_TESTS
+        let clipboardStore = ClipboardStore.uiTestStore()
+    #else
+        let clipboardStore = ClipboardStore(opensDatabase: ProcessRole.current == .main)
+    #endif
     @ObservationIgnored private var clipboardTextIndexer: ClipboardTextIndexer?
     let clipboardManager: ClipboardManager
     let snippetsStore: SnippetsStore

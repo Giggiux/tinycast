@@ -367,16 +367,14 @@ extension ClipboardSuite {
             #expect(board.string(forType: .string) == "untouched")
         }
 
-        /// A text-only receiver ignores image data, so the stored file goes out beside it.
-        @Test func anImageEntryWritesBackAsItsDataAndItsFileButNoText() async throws {
+        @Test func anImageEntryWritesBackOnlyItsData() async throws {
             let image = try scratch.file("shot.png", contents: "png")
             let store = ClipboardStore(directory: scratch.url.appending(path: "store"))
             await store.importEntries([ClipboardItem(imagePath: image.path, sourceBundleID: nil)])
             let board = boards.make()
             #expect(Paster.write(try #require(store.items.first), store: store, to: board))
             #expect(board.data(forType: .png) == Data("png".utf8))
-            let read = board.readObjects(forClasses: [NSURL.self]) as? [URL]
-            #expect(read?.first?.path == image.path)
+            #expect(board.data(forType: .fileURL) == nil)
             #expect(board.string(forType: .string) == nil)
             #expect(board.types?.contains(ClipboardManager.internalType) == true)
         }

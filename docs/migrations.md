@@ -20,6 +20,22 @@ commits, so cite its pull request rather than a branch commit.
 
 ## Active migrations
 
+### Clipboard image encryption
+
+- **Added** on 2027-01-01 in the clipboard-encryption branch.
+- **Purpose** is to upgrade the fork’s earlier SQLCipher stores with plaintext image files.
+  `ClipboardStore.prepareImages` checks `PRAGMA user_version` after opening the keyed database.
+  At zero it encrypts regular files directly under `images/` and `images/.thumbnails/`, skipping
+  hidden files and links. Each replacement is atomic. Files with the new header are skipped on
+  retry. Version 1 is recorded only on success. Failure closes the store for a later retry.
+- **Safe to remove when** all users of the earlier prototype have upgraded. Skipping this step
+  would leave their files readable on disk and unavailable to encrypted readers.
+- **Remove** the call and method in `Tinycast/Features/Clipboard/Model/ClipboardStore.swift` and
+  `migrate(in:)` in `Packages/ClipboardPrivacy/Sources/ClipboardPrivacy/ClipboardImages.swift`.
+  Update the store documentation and migration setup in `ClipboardFilesTests`.
+- **Keep** the encrypted image reader, writer, derived key and authentication tests.
+- **Verify** by searching for `prepareImages` and `cipher.migrate`, then running `swift test`.
+
 ### Combined exchange-rate cache
 
 | Field               | Details                                                                                                                                                                                                                                                                                                                                             |

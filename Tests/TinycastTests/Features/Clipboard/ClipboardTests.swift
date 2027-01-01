@@ -1,9 +1,21 @@
+import ClipboardPrivacy
+import CryptoKit
 import Foundation
 import Observation
-import SQLite3
+import SQLCipher
 import Testing
 
 @testable import Tinycast
+
+// Reopens in this test process share a key without reading or writing a real Keychain.
+private let fixtureKey = SymmetricKey(size: .bits256)
+
+extension ClipboardStore {
+    convenience init(directory: URL, opensDatabase: Bool = true) {
+        let database = ClipboardDatabase(url: directory.appending(path: "clipboard.sqlite3")) { _ in fixtureKey }
+        self.init(database: database, opensDatabase: opensDatabase)
+    }
+}
 
 extension ClipboardSuite {
     @MainActor
@@ -52,7 +64,7 @@ extension ClipboardSuite {
 
             history.store.open()
 
-            #expect(FileManager.default.fileExists(atPath: history.store.dbURL.path))
+            #expect(FileManager.default.fileExists(atPath: history.store.database.url.path))
         }
 
         @Test(.timeLimit(.minutes(1)))
@@ -82,6 +94,10 @@ extension ClipboardSuite {
             let reopened = history.reopen()
             reopened.load()
             #expect(reopened.items.count == 1)
+            let image = try #require(reopened.items.first)
+            let url = try #require(reopened.imageURL(for: image))
+            #expect(try Data(contentsOf: url).range(of: data) == nil)
+            #expect(reopened.imageData(for: image) == data)
         }
 
         @Test func pinningAppendsToThePinnedSectionInPinOrder() throws {
@@ -355,13 +371,16 @@ extension ClipboardSuite {
             #expect(updated.isPinned)
         }
 
-        @Test func anUnreadableDatabaseIsRebuiltAndFlaggedOnlyOnce() throws {
+        @Test func anUnreadableDatabaseSurvivesRepeatedOpenAttempts() throws {
             let scratch = try ScratchDirectory("clipboard-corrupt")
-            try Data("not a database".utf8).write(to: scratch.url.appending(path: "clipboard.sqlite3"))
-            let rebuilt = ClipboardStore(directory: scratch.url)
-            #expect(rebuilt.isOpen)
-            #expect(rebuilt.wasRebuilt)
-            #expect(!ClipboardStore(directory: scratch.url).wasRebuilt)
+            let bytes = Data("not a database".utf8)
+            let url = scratch.url.appending(path: "clipboard.sqlite3")
+            try bytes.write(to: url)
+            let store = ClipboardStore(directory: scratch.url)
+            #expect(!store.isOpen)
+            store.open()
+            #expect(!store.isOpen)
+            #expect(try Data(contentsOf: url) == bytes)
         }
 
         @Test func exportStreamsEveryRowExactlyOnceEvenOutsideTheResidentWindow() async throws {
@@ -375,7 +394,7 @@ extension ClipboardSuite {
             #expect(history.store.items.count < total)
 
             var exported: [ClipboardItem] = []
-            ClipboardStore.forEachStoredItem(inDatabaseAt: history.store.dbURL) { exported.append($0) }
+            ClipboardStore.forEachStoredItem(in: history.store.database) { exported.append($0) }
             #expect(exported.count == total)
             #expect(Set(exported.compactMap(\.text)).count == total)
         }
@@ -393,18 +412,15 @@ extension ClipboardSuite {
         }
 
         @Test(arguments: [true, false])
-        func restoringAfterARebuildKeepsExistingImagesAndImportsOtherRows(_ identical: Bool) throws {
+        func restoringKeepsExistingImagesAndImportsOtherRows(_ identical: Bool) throws {
             let history = try History()
             let store = history.store
             let staged = history.directory.appending(path: "clip.png")
             let existing = store.imagesDir.appending(path: "clip.png")
             let bytes = Data("backup".utf8)
             let original = identical ? bytes : Data("different".utf8)
-            try original.write(to: existing)
-            store.close()
-            try Data("broken".utf8).write(to: store.dbURL)
-            store.open()
-            try #require(store.wasRebuilt)
+            let cipher = try store.database.images()
+            try cipher.write(original, to: existing)
 
             let entries = [
                 ClipboardItem(text: "text", sourceBundleID: nil),
@@ -412,18 +428,18 @@ extension ClipboardSuite {
             ]
             try bytes.write(to: staged)
             let count = ClipboardStore.importStoredItems(
-                inDatabaseAt: store.dbURL, adoptingImagesInto: store.imagesDir, entries)
+                in: store.database, adoptingImagesInto: store.imagesDir, entries)
             try #require(count == 2)
             store.load()
             #expect(texts(in: store) == ["text"])
             let path = try #require(store.items.first(where: { $0.kind == .image })?.imagePath)
             #expect((path == existing.path) == identical)
-            #expect(try Data(contentsOf: URL(filePath: path)) == bytes)
-            #expect(try Data(contentsOf: existing) == original)
+            #expect(try cipher.read(URL(filePath: path)) == bytes)
+            #expect(try cipher.read(existing) == original)
 
             try bytes.write(to: staged)
             let repeated = ClipboardStore.importStoredItems(
-                inDatabaseAt: store.dbURL, adoptingImagesInto: store.imagesDir, entries)
+                in: store.database, adoptingImagesInto: store.imagesDir, entries)
             #expect(repeated == 0)
         }
 
@@ -434,21 +450,20 @@ extension ClipboardSuite {
             let staged = history.directory.appending(path: "new.png")
             let kept = store.imagesDir.appending(path: "kept.png")
             let matching = history.directory.appending(path: "kept.png")
-            try Data("existing".utf8).write(to: kept)
-            try FileManager.default.copyItem(at: kept, to: matching)
+            try store.database.images().write(Data("existing".utf8), to: kept)
+            try Data("existing".utf8).write(to: matching)
             try Data("new".utf8).write(to: staged)
-            var handle: OpaquePointer?
-            defer { sqlite3_close_v2(handle) }
-            try #require(sqlite3_open_v2(store.dbURL.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
-            let db = try #require(handle)
+            let db = try store.database.open()
+            defer { sqlite3_close_v2(db) }
             sqlite3_commit_hook(db, { _ in 1 }, nil)
 
-            let result = ClipboardStore.importStoredItems(
-                in: db, adoptingImagesInto: store.imagesDir,
-                [
-                    ClipboardItem(imagePath: matching.path, sourceBundleID: nil),
-                    ClipboardItem(imagePath: staged.path, sourceBundleID: nil)
-                ])
+            var items = [
+                ClipboardItem(imagePath: matching.path, sourceBundleID: nil),
+                ClipboardItem(imagePath: staged.path, sourceBundleID: nil)
+            ].makeIterator()
+            let result = try ClipboardStore.importRows(
+                in: db, database: store.database, adoptingImagesInto: store.imagesDir
+            ) { items.next().map { ($0, nil) } }
 
             #expect(result == nil)
             store.load()
@@ -470,7 +485,7 @@ extension ClipboardSuite {
                 imagePath: staged.path, createdAt: Date().addingTimeInterval(-2 * 86_400), sourceBundleID: nil
             )
             let count = ClipboardStore.importStoredItems(
-                inDatabaseAt: store.dbURL, adoptingImagesInto: store.imagesDir, [entry])
+                in: store.database, adoptingImagesInto: store.imagesDir, [entry])
             try #require(count == 1)
             store.load()
             let row = try #require(store.items.first)
@@ -501,7 +516,7 @@ extension ClipboardSuite {
             let staged = history.directory.appending(path: "kept.png")
             try Data("png".utf8).write(to: staged)
             let count = ClipboardStore.importStoredItems(
-                inDatabaseAt: store.dbURL, adoptingImagesInto: store.imagesDir,
+                in: store.database, adoptingImagesInto: store.imagesDir,
                 [ClipboardItem(imagePath: staged.path, sourceBundleID: nil)])
             try #require(count == 1)
             let kept = try writeDerivatives(for: store.imagesDir.appending(path: "kept.png"))
@@ -525,11 +540,11 @@ extension ClipboardSuite {
 
             try bytes.write(to: blob)
             let first = ClipboardStore.importStoredItems(
-                inDatabaseAt: store.dbURL, adoptingImagesInto: store.imagesDir, [staged])
+                in: store.database, adoptingImagesInto: store.imagesDir, [staged])
             #expect(first == 1)
             try bytes.write(to: blob)
             let repeated = ClipboardStore.importStoredItems(
-                inDatabaseAt: store.dbURL, adoptingImagesInto: store.imagesDir, [staged])
+                in: store.database, adoptingImagesInto: store.imagesDir, [staged])
             #expect(repeated == 0)
             store.load()
 

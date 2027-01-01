@@ -1,5 +1,7 @@
+import ClipboardPrivacy
+import CryptoKit
 import Foundation
-import SQLite3
+import SQLCipher
 import Testing
 
 @testable import Tinycast
@@ -126,12 +128,12 @@ extension BackupSuite {
         }
 
         @Test func anUnreadableClipboardDatabaseFailsExport() throws {
-            let database = root.appending(path: "broken.sqlite3")
-            try Data("broken".utf8).write(to: database)
+            let database = ClipboardStore(directory: root, opensDatabase: false).database
+            try Data("broken".utf8).write(to: database.url)
             let plan = BackupComposer.Plan(
                 categories: [.clipboard], appVersion: "1", clipboardDatabase: database)
             #expect(throws: BackupComposer.ExportError.clipboardUnavailable) {
-                try BackupComposer.write(plan, into: bundle)
+                try BackupComposer.write(plan, into: bundle, passphrase: "test-password")
             }
             #expect(!FileManager.default.fileExists(atPath: bundle.manifestURL.path))
         }
@@ -143,10 +145,10 @@ extension BackupSuite {
             try FileManager.default.createDirectory(at: snippets, withIntermediateDirectories: true)
             let plan = BackupComposer.Plan(
                 categories: [.notes, .snippets, .clipboard], appVersion: "1",
-                clipboardDatabase: store.dbURL, snippetsDirectory: snippets, notesDirectory: notes,
+                clipboardDatabase: store.database, snippetsDirectory: snippets, notesDirectory: notes,
                 defaultFolders: [.notes])
 
-            let result = try BackupComposer.write(plan, into: bundle)
+            let result = try BackupComposer.write(plan, into: bundle, passphrase: "test-password")
             #expect(result.manifest.counts == ["notes": 0, "snippets": 0, "clipboard": 0])
             #expect(!FileManager.default.fileExists(atPath: notes.path))
         }
@@ -164,24 +166,86 @@ extension BackupSuite {
                     ? ClipboardItem(filePath: missing, sourceBundleID: nil)
                     : ClipboardItem(imagePath: missing, sourceBundleID: nil)
             }
-            try #require(ClipboardStore.importStoredItems(inDatabaseAt: store.dbURL, clips) == kinds.count)
+            try #require(ClipboardStore.importStoredItems(in: store.database, clips) == kinds.count)
             let plan = BackupComposer.Plan(
-                categories: [.clipboard], appVersion: "1", clipboardDatabase: store.dbURL)
+                categories: [.clipboard], appVersion: "1", clipboardDatabase: store.database)
 
-            let result = try BackupComposer.write(plan, into: bundle)
+            let result = try BackupComposer.write(plan, into: bundle, passphrase: "test-password")
             #expect(result.unavailableClips == kinds.count)
             #expect(result.manifest.count(.clipboard) == 1)
-            #expect(Array(bundle.clipboardItems()).map(\.text) == [target.path])
+            let id = try #require(result.manifest.clipboardID)
+            let reader = try ClipboardBackup.Reader(url: bundle.encryptedClipboardURL, id: id, passphrase: "test-password")
+            let row = try PropertyListDecoder().decode(BackupClipboardItem.self, from: #require(try reader.next()))
+            #expect(row.text == target.path)
+            #expect(try reader.next() == nil)
             let message = BackupActions.exportText(result)
             #expect(message.contains("unavailable"))
             #expect(!message.contains("image"))
         }
 
+        @Test func encryptedClipboardRestoresAcrossKeysAndRollsBackOnFailure() async throws {
+            let source = ClipboardStore(directory: root)
+            let image = source.imagesDir.appending(path: "private-name.png")
+            let bytes = Data("private image bytes".utf8)
+            try source.database.images().write(bytes, to: image)
+            source.addText("private text", sourceBundleID: nil)
+            await source.importEntries([ClipboardItem(imagePath: image.path, sourceBundleID: nil)])
+            let plan = BackupComposer.Plan(
+                categories: [.clipboard], appVersion: "1", clipboardDatabase: source.database)
+            #expect(throws: BackupPasswordError.tooShort) { try BackupComposer.write(plan, into: bundle) }
+            let password = "portable-test-password"
+            _ = try BackupComposer.write(plan, into: bundle, passphrase: password)
+            #expect(!FileManager.default.fileExists(atPath: bundle.clipboardItemsURL.path))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: bundle.clipboardImagesDirectory.path).isEmpty)
+            let archive = root.appending(path: "export.tinycast")
+            try BackupArchive.seal(directory: bundle.root, into: archive)
+            let opened = BackupBundle(root: root.appending(path: "opened"))
+            try BackupArchive.open(file: archive, into: opened.root)
+            let manifest = try opened.readManifest()
+            let id = try #require(manifest.clipboardID)
+            #expect(manifest.count(.clipboard) == 2)
+            let url = opened.encryptedClipboardURL
+            let encrypted = try Data(contentsOf: url)
+            for value in [bytes, Data("private text".utf8), Data("private-name.png".utf8)] {
+                #expect(encrypted.range(of: value) == nil)
+            }
+
+            let key = SymmetricKey(size: .bits256)
+            let database = ClipboardDatabase(url: root.appending(path: "other/clipboard.sqlite3")) { _ in key }
+            let target = ClipboardStore(database: database)
+            target.addText("keep", sourceBundleID: nil)
+            // Only exercise blank input when the test host cannot access synchronizable passwords.
+            let attempts = BackupKeychain.isEntitled ? ["wrong password", password] : ["", "wrong password", password]
+            for attempt in attempts {
+                if attempt == password { try encrypted.dropLast().write(to: url) }
+                await #expect(throws: BackupPasswordError.unlock) {
+                    try await BackupApplier.restoreClipboard(
+                        opened, id: id, count: 2, passphrase: attempt, into: target)
+                }
+                target.load()
+                #expect(target.items.map(\.text) == ["keep"])
+                #expect(try FileManager.default.contentsOfDirectory(atPath: target.imagesDir.path).isEmpty)
+            }
+
+            try encrypted.write(to: url)
+            for expected in [2, 0] {
+                let restored = try await BackupApplier.restoreClipboard(
+                    opened, id: id, count: 2, passphrase: password, into: target)
+                #expect(restored == expected)
+            }
+            target.load()
+            #expect(target.items.contains { $0.text == "private text" })
+            let item = try #require(target.items.first { $0.kind == .image })
+            #expect(target.imageData(for: item) == bytes)
+            let restored = try #require(target.imageURL(for: item))
+            #expect(try Data(contentsOf: restored) != bytes)
+            #expect(throws: (any Error).self) { try source.database.images().read(restored) }
+        }
+
         @Test func aRejectedImageRollsBackTheBatchAndReportsTheFailure() async throws {
             let store = ClipboardStore(directory: root)
-            var db: OpaquePointer?
+            let db = try store.database.open()
             defer { sqlite3_close_v2(db) }
-            try #require(sqlite3_open_v2(store.dbURL.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
             let sql = """
                 CREATE TRIGGER reject_image BEFORE INSERT ON items WHEN NEW.kind = 'image'
                 BEGIN SELECT RAISE(ABORT, 'image refused'); END

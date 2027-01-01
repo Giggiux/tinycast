@@ -1,3 +1,4 @@
+import ClipboardPrivacy
 import Foundation
 
 /// Stores → staged bundle: `plan` reads on the main actor, `write` does every byte of IO off it.
@@ -13,7 +14,7 @@ enum BackupComposer {
         var categories: Set<BackupCategory>
         var appVersion: String
         var files: [BackupCategory: File] = [:]
-        var clipboardDatabase: URL?
+        var clipboardDatabase: ClipboardDatabase?
         var snippetsDirectory: URL?
         var notesDirectory: URL?
         var defaultFolders: Set<BackupCategory> = []
@@ -47,7 +48,7 @@ enum BackupComposer {
                 plan.files[category] = Plan.File(data: try slice.encoded(), count: count)
             }
         }
-        if categories.contains(.clipboard) { plan.clipboardDatabase = core.clipboardStore.dbURL }
+        if categories.contains(.clipboard) { plan.clipboardDatabase = core.clipboardStore.database }
         if categories.contains(.snippets) {
             plan.snippetsDirectory = core.snippetsStore.snippetsDirectory
             if core.settings.snippetsFolder == nil { plan.defaultFolders.insert(.snippets) }
@@ -69,17 +70,22 @@ enum BackupComposer {
         return plan
     }
 
-    nonisolated static func write(_ plan: Plan, into bundle: BackupBundle) throws -> Result {
+    nonisolated static func write(
+        _ plan: Plan, into bundle: BackupBundle, passphrase: String = ""
+    ) throws -> Result {
         try bundle.prepare(plan.categories)
         var counts: [String: Int] = [:]
         var unavailableClips = 0
+        var clipboardID: UUID?
 
         for (category, file) in plan.files {
             try bundle.write(file.data, to: bundle.location(of: category))
             counts[category.rawValue] = file.count
         }
         if let database = plan.clipboardDatabase {
-            let outcome = try writeClipboard(from: database, into: bundle)
+            let id = UUID()
+            clipboardID = id
+            let outcome = try writeClipboard(from: database, into: bundle, id: id, passphrase: passphrase)
             counts[BackupCategory.clipboard.rawValue] = outcome.written
             unavailableClips = outcome.missing
         }
@@ -99,7 +105,8 @@ enum BackupComposer {
         }
 
         let manifest = BackupManifest(
-            appVersion: plan.appVersion, createdAt: Date(), counts: counts)
+            format: clipboardID == nil ? BackupManifest.currentFormat : BackupManifest.encryptedFormat,
+            appVersion: plan.appVersion, createdAt: Date(), counts: counts, clipboardID: clipboardID)
         try bundle.writeManifest(manifest)
         return Result(manifest: manifest, unavailableClips: unavailableClips)
     }
@@ -107,22 +114,27 @@ enum BackupComposer {
     // MARK: - Parts
 
     private nonisolated static func writeClipboard(
-        from database: URL, into bundle: BackupBundle
+        from database: ClipboardDatabase, into bundle: BackupBundle, id: UUID, passphrase: String
     )
         throws -> (written: Int, missing: Int)
     {
-        let writer = try bundle.clipboardWriter()
+        guard passphrase.count >= 12 else { throw BackupPasswordError.tooShort }
+        let cipher = try database.images()
+        let directory = database.url.deletingLastPathComponent().appending(path: "images")
+        let writer = try ClipboardBackup.Writer(url: bundle.encryptedClipboardURL, id: id, passphrase: passphrase)
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
         var written = 0
         var missing = 0
         var failure: Error?
-        let complete = ClipboardStore.forEachStoredItem(inDatabaseAt: database) { item in
+        let complete = ClipboardStore.forEachStoredItem(in: database) { item in
             guard failure == nil else { return }
             do {
-                guard let portable = try portableItem(item, into: bundle) else {
+                guard let portable = try portableItem(item, directory: directory, cipher: cipher) else {
                     missing += 1
                     return
                 }
-                try writer.write(portable)
+                try writer.append(encoder.encode(portable))
                 written += 1
             } catch {
                 failure = error
@@ -130,33 +142,26 @@ enum BackupComposer {
         }
         if let failure { throw failure }
         guard complete else { throw ExportError.clipboardUnavailable }
+        try writer.finish()
         return (written, missing)
     }
 
     private nonisolated static func portableItem(
-        _ item: ClipboardItem, into bundle: BackupBundle
+        _ item: ClipboardItem, directory: URL, cipher: ClipboardImages
     )
         throws -> BackupClipboardItem?
     {
         var imageName: String?
+        var imageData: Data?
         if item.kind == .image {
             guard let path = item.imagePath,
                 FileManager.default.fileExists(atPath: path)
             else { return nil }
             let source = URL(fileURLWithPath: path)
-            // The stored blob's own name, so exporting twice names the same clip the same way.
-            var name = source.lastPathComponent
-            var destination = bundle.clipboardImagesDirectory.appendingPathComponent(name)
-            if !BackupBundle.isSafeName(name)
-                || FileManager.default.fileExists(atPath: destination.path)
-            {
-                name = UUID().uuidString + ".png"
-                destination = bundle.clipboardImagesDirectory.appendingPathComponent(name)
-            }
-            if (try? FileManager.default.linkItem(at: source, to: destination)) == nil {
-                try FileManager.default.copyItem(at: source, to: destination)
-            }
-            imageName = name
+            let name = source.lastPathComponent
+            imageName = BackupBundle.isSafeName(name) ? name : UUID().uuidString + ".png"
+            imageData = try ClipboardStore.owns(path, in: directory)
+                ? cipher.read(source) : Data(contentsOf: source, options: .mappedIfSafe)
         }
         // A referenced file is exported as its path; a backup never carries bytes it never held.
         if item.kind == .file, item.filePath.map(FileManager.default.fileExists) != true {
@@ -171,7 +176,7 @@ enum BackupComposer {
         return BackupClipboardItem(
             kind: kind, text: item.text, imageName: imageName,
             createdAt: item.createdAt, sourceBundleID: item.sourceBundleID,
-            pinnedAt: item.pinnedAt)
+            pinnedAt: item.pinnedAt, imageData: imageData)
     }
 
     /// Markdown copied verbatim: both repositories read `.md` back, so a round trip loses nothing.

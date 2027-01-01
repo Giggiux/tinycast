@@ -30,7 +30,9 @@ extension ClipboardSuite {
             let original = try #require(store.imageURL(for: item))
             let copy = try #require(ImageDerivative.covering(original, maxPixel: 64))
             let helper = try PausedHelper(in: scratch.url)
-            let making = Task { await ImageThumbnail.makeCopy(copy, of: original, helper: helper.executable) }
+            let making = Task {
+                await ImageThumbnail.makeCopy(copy, of: original, helper: helper.executable, cipher: store.imageCipher)
+            }
             defer { making.cancel() }
             try await helper.waitUntilStarted()
 
@@ -60,8 +62,8 @@ extension ClipboardSuite {
             let pngCopy = try #require(ImageDerivative.covering(pngURL, maxPixel: 64))
             let helper = try installHelper(in: scratch.url.appending(path: "copy"))
 
-            #expect(await ImageThumbnail.makeCopy(jpegCopy, of: jpegURL, helper: helper))
-            #expect(await ImageThumbnail.makeCopy(pngCopy, of: pngURL, helper: helper))
+            #expect(await ImageThumbnail.makeCopy(jpegCopy, of: jpegURL, helper: helper, cipher: store.imageCipher))
+            #expect(await ImageThumbnail.makeCopy(pngCopy, of: pngURL, helper: helper, cipher: store.imageCipher))
             #expect(jpegCopy.url != pngCopy.url)
             let jpegPixel = try pixel(in: jpegCopy.url)
             let pngPixel = try pixel(in: pngCopy.url)
@@ -84,10 +86,10 @@ extension ClipboardSuite {
 
             let started = ContinuousClock.now
             let made = await ImageThumbnail.makeCopy(
-                firstCopy, of: stuck, helper: helper.executable, timeout: .milliseconds(300))
+                firstCopy, of: stuck, helper: helper.executable, timeout: .milliseconds(300), cipher: store.imageCipher)
             #expect(!made)
             #expect(started.duration(to: .now) < .seconds(5))
-            #expect(await ImageThumbnail.makeCopy(nextCopy, of: next, helper: nextHelper))
+            #expect(await ImageThumbnail.makeCopy(nextCopy, of: next, helper: nextHelper, cipher: store.imageCipher))
         }
 
         @Test func cancellingARunningHelperReleasesTheQueue() async throws {
@@ -98,7 +100,7 @@ extension ClipboardSuite {
             let helper = try PausedHelper(in: scratch.url)
             let nextHelper = try installHelper(in: scratch.url.appending(path: "next"))
             let making = Task {
-                await ImageThumbnail.makeCopy(firstCopy, of: stuck, helper: helper.executable)
+                await ImageThumbnail.makeCopy(firstCopy, of: stuck, helper: helper.executable, cipher: store.imageCipher)
             }
             defer { making.cancel() }
             try await helper.waitUntilStarted()
@@ -108,13 +110,14 @@ extension ClipboardSuite {
             let made = await making.value
             #expect(!made)
             #expect(started.duration(to: .now) < .seconds(5))
-            #expect(await ImageThumbnail.makeCopy(nextCopy, of: next, helper: nextHelper))
+            #expect(await ImageThumbnail.makeCopy(nextCopy, of: next, helper: nextHelper, cipher: store.imageCipher))
         }
 
         @Test func failedCopyDecodesTheOriginal() async throws {
             let original = try writeImage("a.png", color: .systemRed, in: scratch.url)
             let missing = scratch.url.appending(path: "missing-helper")
-            let image = await ImageThumbnail.loadAsync(original, maxPixel: 64, copyingWith: missing)
+            let image = await ImageThumbnail.loadAsync(
+                original, maxPixel: 64, copyingWith: missing, cipher: store.imageCipher)
             #expect(image != nil)
         }
 
@@ -122,7 +125,8 @@ extension ClipboardSuite {
             let original = try writeImage("b.png", color: .systemBlue, in: scratch.url)
             let missing = scratch.url.appending(path: "missing-helper")
             let load = Task {
-                let image = await ImageThumbnail.loadAsync(original, maxPixel: 64, copyingWith: missing)
+                let image = await ImageThumbnail.loadAsync(
+                    original, maxPixel: 64, copyingWith: missing, cipher: store.imageCipher)
                 return image != nil
             }
             load.cancel()
@@ -137,7 +141,8 @@ extension ClipboardSuite {
             try Data("not a png".utf8).write(to: copy.url)
 
             let image = await ImageThumbnail.loadAsync(
-                original, maxPixel: 64, copyingWith: scratch.url.appending(path: "missing-helper"))
+                original, maxPixel: 64, copyingWith: scratch.url.appending(path: "missing-helper"),
+                cipher: store.imageCipher)
             await derivativeQueueDrained()
             #expect(image != nil)
             #expect(!FileManager.default.fileExists(atPath: copy.url.path))
@@ -148,7 +153,7 @@ extension ClipboardSuite {
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
             let file = try writeImage(name, color: color, in: staging)
             let count = ClipboardStore.importStoredItems(
-                inDatabaseAt: store.dbURL, adoptingImagesInto: store.imagesDir,
+                in: store.database, adoptingImagesInto: store.imagesDir,
                 [ClipboardItem(imagePath: file.path, sourceBundleID: nil)])
             try #require(count == 1)
             store.load()
@@ -170,11 +175,16 @@ extension ClipboardSuite {
             let image = try #require(context.makeImage())
             CGImageDestinationAddImage(destination, image, nil)
             try #require(CGImageDestinationFinalize(destination))
+            if directory == scratch.url {
+                try store.database.images().write(Data(contentsOf: url), to: url)
+            }
             return url
         }
 
         private func pixel(in url: URL) throws -> NSColor {
-            let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let data = try store.database.images().read(url, thumbnail: true)
+            #expect(try Data(contentsOf: url) != data)
+            let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
             let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
             return try #require(
                 NSBitmapImageRep(cgImage: image).colorAt(x: 10, y: 10)?.usingColorSpace(.sRGB))

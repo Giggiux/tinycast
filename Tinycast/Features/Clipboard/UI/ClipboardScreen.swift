@@ -49,11 +49,11 @@ struct ClipboardScreen: PaletteScreen {
             core.clipboardCoordinator.copyImageText(item)
             return true
         case .showInFinder:
-            guard let item = item(at: selection), item.kind != .text else { return false }
+            guard let item = item(at: selection), item.kind != .text, !store.ownsImage(of: item) else { return false }
             core.clipboardCoordinator.revealClip(item)
             return true
         case .quickLook:
-            guard let item = item(at: selection), item.offersQuickLook else { return false }
+            guard let item = item(at: selection), item.offersQuickLook, !store.ownsImage(of: item) else { return false }
             core.clipboardCoordinator.toggleQuickLook(item)
             return true
         case .edit:
@@ -218,7 +218,7 @@ enum ClipboardActionsMenu {
                     core.clipboardCoordinator.copyImageText(item)
                 })
         }
-        if item.kind != .text {
+        if item.kind != .text, !core.clipboardStore.ownsImage(of: item) {
             items.append(
                 PopoverMenuItem(
                     title: String(localized: "Show in Finder"), systemImage: "folder", shortcut: "⌘F"
@@ -226,7 +226,7 @@ enum ClipboardActionsMenu {
                     core.clipboardCoordinator.revealClip(item)
                 })
         }
-        if item.offersQuickLook {
+        if item.offersQuickLook, !core.clipboardStore.ownsImage(of: item) {
             items.append(
                 PopoverMenuItem(
                     title: String(localized: "Quick Look"), systemImage: "eye", shortcut: "⌘Y"

@@ -39,14 +39,18 @@ enum BackupActions {
 
     /// Composes off-main, then seals — a clipboard history runs to gigabytes.
     static func exportBackup(
-        core: AppCore, categories: Set<BackupCategory>, to destination: URL
+        core: AppCore, categories: Set<BackupCategory>, to destination: URL,
+        passphrase: String = "", save: Bool = false
     ) async throws -> BackupComposer.Result {
         let plan = try BackupComposer.plan(categories, from: core)
         return try await Task.detached(priority: .userInitiated) {
             let staging = try BackupStaging()
             defer { staging.discard() }
-            let result = try BackupComposer.write(plan, into: staging.bundle)
+            let result = try BackupComposer.write(plan, into: staging.bundle, passphrase: passphrase)
             try BackupArchive.seal(directory: staging.root, into: destination)
+            if save, let id = result.manifest.clipboardID {
+                try BackupKeychain.save(passphrase, for: id)
+            }
             return result
         }.value
     }
@@ -75,7 +79,7 @@ enum BackupActions {
     static func runExportCommand(core: AppCore) async {
         guard let destination = chooseSaveLocation(named: "Tinycast", type: .tinycastBackup) else { return }
         do {
-            let result = try await exportBackup(core: core, categories: BackupCategory.all, to: destination)
+            let result = try await exportBackup(core: core, categories: BackupCategory.defaultExport, to: destination)
             await present(
                 core: core, title: String(localized: "Backup Exported"), message: exportText(result),
                 symbol: exportSymbol, tone: .success)
@@ -92,12 +96,17 @@ enum BackupActions {
         do {
             let (staging, preview) = try await openBackup(at: file)
             defer { staging.discard() }
+            if preview.manifest.clipboardID != nil, !BackupKeychain.isEntitled {
+                core.settingsCoordinator.showSettings(tab: .backup, revealing: .section(.backupImport))
+                return
+            }
             guard
                 await confirmExecutableImport(
                     core: core, commands: preview.customCommands, shortcuts: preview.globalShortcuts)
             else { return }
-            let summary = await BackupApplier.apply(
-                preview.manifest.categories, from: staging.bundle, to: core)
+            let summary = try await BackupApplier.apply(
+                preview.manifest.categories, from: staging.bundle, to: core,
+                manifest: preview.manifest, passphrase: "")
             let report = report(summary)
             let hasAppControl = Permissions.isAccessibilityTrusted()
             let needsSetup = report.setup.contains {
@@ -114,6 +123,8 @@ enum BackupActions {
                 core.settingsCoordinator.showSettings(
                     tab: .backup, revealing: .section(.backupReport), handoff: .backupReport(report))
             }
+        } catch BackupPasswordError.unlock {
+            core.settingsCoordinator.showSettings(tab: .backup, revealing: .section(.backupImport))
         } catch {
             await present(
                 core: core, title: String(localized: "Import Failed"),

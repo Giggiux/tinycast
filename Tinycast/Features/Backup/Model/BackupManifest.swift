@@ -2,7 +2,7 @@ import Foundation
 
 /// The bundle's table of contents: what a reader must agree with before it touches anything else.
 struct BackupManifest: Codable, Sendable, Equatable {
-    /// A reader accepts only this value. Not a migration point — see docs/features/backup.md.
+    static let encryptedFormat = 3
     static let currentFormat = 2
 
     var format = Self.currentFormat
@@ -11,6 +11,7 @@ struct BackupManifest: Codable, Sendable, Equatable {
     var createdAt: Date
     /// Keyed by `BackupCategory.rawValue`; a missing key is how the picker greys a row out.
     var counts: [String: Int]
+    var clipboardID: UUID?
 
     var categories: Set<BackupCategory> {
         Set(BackupCategory.allCases.filter { counts[$0.rawValue] != nil })

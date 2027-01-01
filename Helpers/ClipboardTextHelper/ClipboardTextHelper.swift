@@ -5,28 +5,32 @@ import UniformTypeIdentifiers
 @main
 nonisolated enum ClipboardTextHelper {
     static func main() async {
-        if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "thumbnail" {
-            exit(writeThumbnail() ? 0 : 1)
-        }
-        guard CommandLine.arguments.count == 3,
-            ["image", "pdf"].contains(CommandLine.arguments[1])
-        else { exit(2) }
+        let args = CommandLine.arguments
+        guard args.count == 3 else { exit(2) }
         do {
-            let text = try await ClipboardTextExtractor.extract(
-                at: URL(fileURLWithPath: CommandLine.arguments[2]),
-                isPDF: CommandLine.arguments[1] == "pdf")
+            if args[1] == "thumbnail", let edge = Int(args[2]), [256, 1080].contains(edge) {
+                guard let data = try FileHandle.standardInput.readToEnd(),
+                    let copy = thumbnail(data, edge: edge) else { exit(1) }
+                try FileHandle.standardOutput.write(contentsOf: copy)
+                return
+            }
+            let text: String
+            if args[1] == "image-stdin" {
+                guard let data = try FileHandle.standardInput.readToEnd() else { exit(1) }
+                text = try await ClipboardTextExtractor.extract(imageData: data)
+            } else {
+                guard ["image", "pdf"].contains(args[1]) else { exit(2) }
+                text = try await ClipboardTextExtractor.extract(
+                    at: URL(fileURLWithPath: args[2]), isPDF: args[1] == "pdf")
+            }
             try FileHandle.standardOutput.write(contentsOf: Data(text.utf8))
         } catch {
             exit(1)
         }
     }
 
-    /// `thumbnail <source> <copy> <edge>`: the full-size decode's memory leaves with this process.
-    private static func writeThumbnail() -> Bool {
-        let source = URL(fileURLWithPath: CommandLine.arguments[2])
-        let copy = URL(fileURLWithPath: CommandLine.arguments[3])
-        guard let edge = Int(CommandLine.arguments[4]),
-            let image = CGImageSourceCreateWithURL(source as CFURL, nil),
+    private static func thumbnail(_ input: Data, edge: Int) -> Data? {
+        guard let image = CGImageSourceCreateWithData(input as CFData, nil),
             let decoded = CGImageSourceCreateThumbnailAtIndex(
                 image, 0,
                 [
@@ -34,19 +38,14 @@ nonisolated enum ClipboardTextHelper {
                     kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceThumbnailMaxPixelSize: edge
                 ] as CFDictionary)
-        else { return false }
+        else { return nil }
         let data = NSMutableData()
         guard
             let destination = CGImageDestinationCreateWithData(
                 data, UTType.png.identifier as CFString, 1, nil)
-        else { return false }
+        else { return nil }
         CGImageDestinationAddImage(destination, decoded, nil)
-        guard CGImageDestinationFinalize(destination) else { return false }
-        var folder = copy.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? folder.setResourceValues(values)
-        return (try? (data as Data).write(to: copy, options: .atomic)) != nil
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
     }
 }

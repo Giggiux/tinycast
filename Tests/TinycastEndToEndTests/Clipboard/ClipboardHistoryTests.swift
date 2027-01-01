@@ -1,5 +1,4 @@
 import AppKit
-import SQLite3
 import Testing
 import XCUIAutomation
 
@@ -37,8 +36,9 @@ extension DesktopTests {
         func filteringPinningAndClearingKeepThePinnedEntry(_ layout: Launch) async throws {
             try await EndToEnd.run(layout, preferences: ["clipboardEnabled": "YES"]) { desktop in
                 desktop.app.terminate()
-                try seedHistory(in: desktop.support)
+                desktop.app.launchEnvironment["TINYCAST_TEST_CLIPS"] = "Cobalt receipt\nAmber receipt"
                 try desktop.relaunch()
+                desktop.app.launchEnvironment["TINYCAST_TEST_CLIPS"] = nil
                 try desktop.launch("Clipboard History")
                 let search = desktop.search("clipboard")
                 try search.requireText("")
@@ -77,19 +77,6 @@ extension DesktopTests {
                 desktop.command("k")
                 try desktop.button(startingWith: "Unpin Entry").requireVisible()
             }
-        }
-
-        private func seedHistory(in support: URL) throws {
-            let file = support.appending(path: "clipboard.sqlite3")
-            var database: OpaquePointer?
-            defer { sqlite3_close(database) }
-            try #require(sqlite3_open_v2(file.path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
-            let insert = """
-                INSERT INTO items (id, kind, text, created_at) VALUES
-                    ('\(UUID())', 'text', 'Cobalt receipt', unixepoch() - 2),
-                    ('\(UUID())', 'text', 'Amber receipt', unixepoch() - 1)
-                """
-            try #require(sqlite3_exec(database, insert, nil, nil, nil) == SQLITE_OK)
         }
     }
 }

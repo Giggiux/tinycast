@@ -1,3 +1,10 @@
+> **Clipboard encryption fork** — Build from source. The downloads below install upstream Tinycast.
+> This fork encrypts the [local database, images and thumbnails](docs/features/clipboard.md#store).
+> In **Settings → Backup**, select **Clipboard History** and choose a separate passphrase.
+> Only the [clipboard payload](docs/features/backup.md#inside-the-file) is encrypted in an export.
+> The self-signed app leaves passphrase storage to you. Save it in your password manager.
+> [Build, test and check upstream releases](docs/fork.md).
+
 <h1 align="center">
   <a href="https://tinycast.dev"><img src="docs/images/icon.png" alt="Tinycast app icon" width="128" height="128"></a><br>
   Tinycast
@@ -29,7 +36,7 @@
   <img src="docs/screenshot.jpg" alt="Tinycast command palette">
 </p>
 
-Built with SwiftUI and AppKit. No dependencies, no Electron, no telemetry.
+Built with SwiftUI and AppKit. This fork adds SQLCipher for clipboard history.
 
 [Explore all features →](https://tinycast.dev/#features)
 

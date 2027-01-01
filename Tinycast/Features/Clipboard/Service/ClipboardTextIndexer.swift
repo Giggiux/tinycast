@@ -5,7 +5,7 @@ import OSLog
 final class ClipboardTextIndexer {
     private let store: ClipboardStore
     private let canRun: () -> Bool
-    private let extract: @Sendable (ClipboardItem) async throws -> String
+    private let extract: (@Sendable (ClipboardItem) async throws -> String)?
     private let wait: @MainActor (Duration) async throws -> Void
     private let retryDelay: TimeInterval
     private var task: Task<Void, Never>?
@@ -19,7 +19,7 @@ final class ClipboardTextIndexer {
     init(
         store: ClipboardStore, retryDelay: TimeInterval = 30,
         canRun: @escaping () -> Bool,
-        extract: @escaping @Sendable (ClipboardItem) async throws -> String = ClipboardTextWorker.extract,
+        extract: (@Sendable (ClipboardItem) async throws -> String)? = nil,
         wait: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.store = store
@@ -83,7 +83,12 @@ final class ClipboardTextIndexer {
                 }
                 let generation = self.store.extractionGeneration
                 let extract = self.extract
-                let worker = Task.detached(priority: .background) { try await extract(item) }
+                let cipher = self.store.imageCipher
+                let directory = self.store.imagesDir
+                let worker = Task.detached(priority: .background) {
+                    if let extract { return try await extract(item) }
+                    return try await ClipboardTextWorker.extract(item, directory: directory, cipher: cipher)
+                }
                 do {
                     let text = try await withTaskCancellationHandler {
                         try await worker.value

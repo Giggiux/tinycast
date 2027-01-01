@@ -1,4 +1,6 @@
+import ClipboardPrivacy
 import Foundation
+import SQLCipher
 
 /// Staged bundle → live stores. Everything merges except Launcher Learning, which replaces.
 @MainActor
@@ -26,9 +28,15 @@ enum BackupApplier {
     }
 
     static func apply(
-        _ categories: Set<BackupCategory>, from bundle: BackupBundle, to core: AppCore
-    ) async -> Summary {
+        _ categories: Set<BackupCategory>, from bundle: BackupBundle, to core: AppCore,
+        manifest: BackupManifest, passphrase: String
+    ) async throws -> Summary {
         var summary = Summary()
+        if categories.contains(.clipboard), let id = manifest.clipboardID {
+            summary.clipboard = try await restoreClipboard(
+                bundle, id: id, count: manifest.count(.clipboard), passphrase: passphrase, into: core.clipboardStore)
+            if summary.clipboard > 0, core.clipboardStore.isOpen { core.clipboardStore.load() }
+        }
         var settings = SettingsBackup.ApplySummary()
         var appliedSlice = false
         for category in SettingsBackup.sliceCategories where categories.contains(category) {
@@ -37,7 +45,7 @@ enum BackupApplier {
             appliedSlice = true
         }
         if appliedSlice { summary.settings = settings }
-        if categories.contains(.clipboard) {
+        if categories.contains(.clipboard), manifest.clipboardID == nil {
             let inserted = await importClipboard(bundle, into: core.clipboardStore)
             guard !Task.isCancelled else { return summary }
             summary.recordClipboardImport(inserted)
@@ -64,13 +72,55 @@ enum BackupApplier {
 
     // MARK: - Parts
 
+    @concurrent
+    static func restoreClipboard(
+        _ bundle: BackupBundle, id: UUID, count: Int, passphrase: String, into store: ClipboardStore
+    ) async throws -> Int {
+        let password = passphrase.isEmpty ? BackupKeychain.read(id) : passphrase
+        guard let password else { throw BackupPasswordError.unlock }
+        let database = store.database
+        let db = try database.open()
+        defer { sqlite3_close_v2(db) }
+        let reader: ClipboardBackup.Reader
+        do {
+            reader = try ClipboardBackup.Reader(url: bundle.encryptedClipboardURL, id: id, passphrase: password)
+        } catch { throw BackupPasswordError.unlock }
+        let decoder = PropertyListDecoder()
+        var remaining = count
+        let inserted = try ClipboardStore.importRows(
+            in: db, database: database, adoptingImagesInto: store.imagesDir
+        ) {
+            do {
+                while let data = try reader.next() {
+                    guard remaining > 0 else { throw BackupFormatError.unreadable }
+                    remaining -= 1
+                    let row = try decoder.decode(BackupClipboardItem.self, from: data)
+                    if row.kind == .image {
+                        guard let name = row.imageName, BackupBundle.isSafeName(name),
+                            let bytes = row.imageData, !bytes.isEmpty else { throw BackupFormatError.unreadable }
+                        let item = ClipboardItem(
+                            id: UUID(), kind: .image, text: nil, imagePath: name, createdAt: row.createdAt,
+                            sourceBundleID: row.sourceBundleID, pinnedAt: row.pinnedAt)
+                        return (item, bytes)
+                    }
+                    if let item = staged(row, in: bundle) { return (item, nil) }
+                    guard row.kind == .file else { throw BackupFormatError.unreadable }
+                }
+                guard remaining == 0 else { throw BackupFormatError.unreadable }
+                return nil
+            } catch { throw BackupPasswordError.unlock }
+        }
+        guard let inserted else { throw BackupComposer.ExportError.clipboardUnavailable }
+        return inserted
+    }
+
     /// Off-main and streamed: a restored history runs to hundreds of thousands of clips.
     @concurrent
     static func importClipboard(
         _ bundle: BackupBundle, into store: ClipboardStore
     ) async -> Int? {
         ClipboardStore.importStoredItems(
-            inDatabaseAt: store.dbURL, adoptingImagesInto: store.imagesDir,
+            in: store.database, adoptingImagesInto: store.imagesDir,
             bundle.clipboardItems().lazy.compactMap { staged($0, in: bundle) })
     }
 

@@ -25,15 +25,12 @@
 - **Paste Sequentially never promotes, and its walk is frozen at the first press.** `PasteSequence`
   keeps every entry's id, newest first, and resolves each against the live history, so a promotion
   cannot repeat or skip an entry and a deleted one is passed over rather than pasted.
-- **`Model/ClipboardStore.swift` keeps to Foundation plus SQLite3.** Lint guards the model import
+- **`ClipboardStore` uses Foundation, ClipboardPrivacy and SQLCipher.** Lint guards the model import
   boundary, and `ClipboardTests` exercises the shipped store. Its SQLite teardown uses `isolated deinit`.
 - **An image capture keeps the generation from its pasteboard poll.** Clear History and store close
   retire it across conversion and file writing; a stale capture inserts nothing and leaves no blob.
-- A database that cannot be opened is deleted and recreated. That is sound because a history is
-  captured rather than authored, and there is no UI for an unavailable clipboard; `QuicklinkStore`
-  deliberately does the opposite. It is **not** a licence to treat the file as disposable: it lives in
-  Application Support precisely because nothing else can put it back. The rebuild sets `wasRebuilt`,
-  so iCloud Sync merges the empty history again instead of deleting it from every Mac.
+- **A failed open preserves history.** A locked Keychain, missing key or unreadable file stops
+  capture. No connection retries with plaintext or removes the database or its sidecars.
 - **Rowid order is the history's recency, synced rows included.** `applySynced` writes another
   Mac's entries on its own connection off the main actor, in one transaction, then moves every row
   from the earliest arrival on to fresh rowids in time order. Re-indexing FTS is what that costs,
@@ -116,35 +113,52 @@ again), so a reader who turns the feature off can still erase what it kept.
 
 ## Store
 
-`ClipboardStore` is SQLite-backed: rows plus a trigram FTS5 index in `clipboard.sqlite3`, with image
-blobs as loose PNG files, all under `~/Library/Application Support/<bundle-id>/`. The newest 1000 rows
+`ClipboardStore` uses SQLCipher for rows, OCR metadata and both trigram FTS5 indexes in
+`~/Library/Application Support/<bundle-id>/clipboard.sqlite3`. The newest 1000 rows
 are mirrored in the observable `items` window; FTS search reaches older rows.
 
 **Application Support, not Caches.** `~/Library/Caches` is excluded from Time Machine and the system
 may reclaim it at any time without telling the app, so a history kept there survives neither a restore
 nor a full disk, while the retention setting offers **Forever** and a pin is an explicit act.
 
-A database that won't open is deleted and recreated (worst case the store degrades to session-only
-in-memory history).
+The fork uses the `com.giggiux.tinycast` bundle ID with separate Debug and EndToEnd suffixes.
+Upstream history stays in the upstream directory. There is no automatic migration.
+`ClipboardDatabase` loads a random 256-bit key from the login Keychain under
+`<bundle-id>.clipboard` and account `database-v1`. Only a new store with no database or sidecars
+may create a key. Losing that entry can make history unrecoverable. Keep the same signing identity.
+Every handle checks the cipher and reads the schema before use. Temporary tables stay in memory.
+When the database is unavailable, restore Keychain access and toggle the feature or restart.
+
+**Images and thumbnails.** HKDF-SHA256 derives a separate 256-bit image key from the local key.
+CryptoKit seals each original and derivative with AES-GCM, using a fresh nonce and authenticating
+the role and basename. Names, file sizes and dates remain visible. On first open, the fork
+[upgrades](../migrations.md#clipboard-image-encryption) its earlier local image directory.
+Existing filesystem snapshots may retain the old plaintext. The system pasteboard, original
+referenced files, Raycast originals and optional clipboard sync payloads are outside this protection.
+[Clipboard exports](backup.md#inside-the-file) use an independent passphrase.
+
+Run `swift test --package-path Packages/ClipboardPrivacy` for the database checks.
+`./Scripts/benchmark-clipboard.sh 10000 100000 1000000` builds the original and forked stores
+in separate optimized executables, uses a disposable key and verifies the counts for every
+query. Each size includes 40 warmups and 400 measured queries, equally split between broad,
+customer-specific, unique and missing matches. Results exclude app launch and Keychain latency.
 
 Image capture (TIFF→PNG re-encode + blob write) runs off the main actor via detached tasks; row
 inserts, original-text search, and pruning stay on the main actor.
-Image copy uses Foundation’s `mappedIfSafe` hint before publishing the original PNG, its file URL
-and marker. The file URL is what a terminal pastes, as the path, since it ignores image data; there
-is deliberately no `.string`, which a rich text field would take over the image.
+Copy and drag decrypt owned images in memory and publish pixels. No decrypted temporary file
+is created. A destination that accepts only file paths cannot use this representation.
 
-**Tiles and previews decode a copy, not the blob.** A PNG can't decode partially, so a 64px tile of a
-6K screenshot cost its full bitmap. The first draw of an owned image has `ClipboardTextHelper` write
-the `ImageDerivative` copy it needs, 256px for a row or 1080px for the preview, to
-`images/.thumbnails/` (excluded from backup); later draws decode those. Without a readable copy, from a
-failed or timed-out helper or a size past 1080px, the original is decoded in the app as before.
+**Tiles and previews.** The app decrypts the original and sends it through a pipe to
+`ClipboardTextHelper` for OCR or downsampling. It encrypts the returned 256px or 1080px PNG
+under `images/.thumbnails/` before writing. The folder is excluded from backup. If the helper
+fails or a derivative cannot be authenticated, the app decodes the original directly.
 Copies are made and deleted on one serial `ImageDerivative.queue`, so a copy's delete waits out the
 copy in flight; the blob itself is still deleted at once. The helper's wait runs on that queue, off
 the cooperative pool, with a 10 s deadline and the caller's cancellation. `load` sweeps copies whose
 blob is gone, which a quit before the queue ran can leave. Copies are keyed by the blob's whole file
 name. An image outside `images/`, such as a Raycast import, never gets copies.
 
-**A backup reads the whole table, not `items`.** `forEachStoredItem(inDatabaseAt:)` is `nonisolated`
+**A backup reads the whole table, not `items`.** `forEachStoredItem(in:_:)` is `nonisolated`
 and opens a second connection, because the resident window stops at 1000 rows while the table is
 capped only by age: an export that read `items` would silently drop the rest of someone's history,
 and walking an uncapped table is not main-actor work. That connection is `SQLITE_OPEN_READWRITE`,
@@ -152,11 +166,9 @@ not read-only: a read-only connection to a WAL database still has to create its 
 fails confusingly when it cannot. It reads in `rowid` order, oldest first, so a streaming
 import rebuilds the same order it exported.
 
-**A restore streams back the same way.** `importStoredItems(inDatabaseAt:adoptingImagesInto:_:)` is the
-one insert path a bulk import takes, `importEntries` included: it hashes the existing rows once into a
-dedupe set rather than scanning the table per candidate, holds one transaction, and moves a staged blob
-into `imagesDir` only once the row is known to be new. `adoptingImagesInto` is nil where the paths
-handed in are already the ones to keep, as the Raycast import's are.
+**A restore streams back the same way.** `importRows` deduplicates incoming rows in one
+transaction and encrypts adopted images locally. A failed import removes newly written files.
+Raycast imports keep references to their original paths.
 
 **The load query is deliberately two indexed branches**, not one `pinned_at IS NOT NULL OR rowid >= ?`.
 It fetches every pinned row plus the newest `memoryWindow` unpinned ones, keyed off the floor rowid
@@ -502,12 +514,9 @@ Carrying file bytes would make a backup unbounded and defeat the point of refere
 
 ## Quick Look
 
-⌘Y, or its ⌘K row, opens an image or a referenced file in the system's Quick Look panel.
-`ClipboardItem.offersQuickLook` is the one eligibility answer, from the path's extension through the same
-`QuickLookPolicy` as File Search. A text entry has no file, so it never offers it. The panel and its
-keyboard rules are [File Search's](file-search.md#quick-look). A captured image is titled **Image**,
-because its blob is named by UUID. A vanished file or image raises the HUD every action on that row uses,
-and deleting an entry closes the panel.
+⌘Y opens referenced files and external images in the system panel using the same
+`QuickLookPolicy` as File Search. Owned images use the inline preview. Quick Look and
+Show in Finder are hidden for these images because the on-disk files are encrypted.
 
 ## Dragging out
 
@@ -515,18 +524,9 @@ Every row is a drag source, so reaching another app costs one gesture instead of
 a second drag. The press and the session are `onRowClick`'s `drag:` in
 `DesignSystem/Interaction/RowClick.swift`, shared with [File Search](file-search.md#dragging-out) and
 the launcher's [application rows](launcher.md#dragging-an-application-out); `ClipDrag.swift` is only
-what a clip hands over. `ClipboardItem.dragPayload` says in what flavour: the file URL
-for an image or a referenced file, a URL and its text for a link, plain text for the rest. It is
-derived and never persisted, like `textForm` beside it, and `textForm` stays the one answer to
-whether an entry is a link, so the drag and the type filter cannot disagree.
-`QuicklinkDestination.detect` builds the URL rather than a second parser.
-
-**Copy, always. That is why the drag is AppKit and not `onDrag`.** `imagesDir` lives in Application
-Support, on the boot volume, which is the same volume as almost every drop target. A file-URL drag
-there defaults to a move, and a move carries the blob out of the history and strands its row. Only
-an `NSDraggingSource` can answer `sourceOperationMaskFor`, and `RowPressView` answers `.copy` for
-every context. SwiftUI's `onDrag` takes an `NSItemProvider` and nothing else. A `.file` row is
-copy-only for the reverse reason: the path is the user's own file, and Tinycast must not move it.
+what a clip hands over. The coordinator supplies decrypted PNG data for an owned image.
+Referenced files keep their URLs, links offer a URL and text, and other entries offer text.
+The drag source always requests a copy to preserve the user’s files.
 
 **It claims mouse-down, like `WindowDragHandle` does, because the hosting view eats the click
 first.** The overlay owns the whole press: select on the way down, activate on a double click, and
