@@ -144,9 +144,18 @@ to its entitlement, including resources Tinycast does not use. That grants nothi
 is there so a future feature that adds the usage string but forgets the entitlement fails the release
 instead of shipping a prompt that can never appear.
 
-Nothing else is needed: the only `dlopen` is Apple's own IOBluetooth, so library validation is left
-on, and shell commands are separate processes it never reaches. Bluetooth has no
-hardened-runtime entitlement.
+The self-signed Release app has no Apple Team ID. The default library validation policy
+therefore rejects the bundled SQLCipher framework at launch even when both signatures verify.
+After Xcode signs the embedded framework, the shared Tinycast scheme runs
+[`pin-sqlcipher.sh`](../Scripts/pin-sqlcipher.sh). It signs the main executable with hardened
+runtime and replaces the same-team check with a [library load constraint](https://developer.apple.com/documentation/security/defining-launch-environment-and-library-constraints)
+matching the embedded arm64 SQLCipher code directory hash. macOS still allows its own system
+libraries. The exception and constraint are applied together. Helper signatures and Apple-signed
+builds keep their existing policies.
+
+Build with the shared scheme. Run `./Scripts/check-local-launch.sh` before installing a self-signed
+Release app. The check starts the executable in test-host mode for three seconds so the dynamic
+loader runs without registering hotkeys or capturing the clipboard.
 
 `./Scripts/verify-signature.sh <path-to-.app>` asserts all of this: the runtime flag and a
 timestamped Developer ID signature on the app _and_ every helper, an intact nested seal, no

@@ -14,7 +14,7 @@ xcodebuild -project Tinycast.xcodeproj -scheme Tinycast -configuration Release \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Tinycast Self-Signed" \
   OTHER_CODE_SIGN_FLAGS="--timestamp=none" build -quiet
 app=build/DerivedData/Build/Products/Release/Tinycast.app
-codesign --verify --deep --strict --verbose=2 "$app"
+./Scripts/check-local-launch.sh "$app"
 open "$app"
 ```
 
