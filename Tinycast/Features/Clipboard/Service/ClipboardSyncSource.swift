@@ -1,3 +1,4 @@
+import ClipboardPrivacy
 import Foundation
 
 @MainActor
@@ -39,7 +40,7 @@ final class ClipboardSyncSource: SyncSource {
 
     func snapshot() async -> [String: String]? {
         guard isActive(), store.isOpen,
-            let rows = await Self.rows(of: kind, in: store.dbURL, imagesDir: store.imagesDir)
+            let rows = await Self.rows(of: kind, in: store.database, imagesDir: store.imagesDir)
         else { return nil }
         held = rows
         return rows.compactMapValues { Self.representative(of: $0).map(Self.version) }
@@ -54,7 +55,7 @@ final class ClipboardSyncSource: SyncSource {
         let payload = Payload(
             text: item.text, copiedAt: item.createdAt.timeIntervalSince1970,
             pinnedAt: item.pinnedAt?.timeIntervalSince1970, sourceBundleID: item.sourceBundleID)
-        let encoded = await Self.encode(payload, imageAt: item.imagePath)
+        let encoded = await Self.encode(payload, imageAt: item.imagePath, cipher: store.imageCipher)
         return isActive() ? encoded : nil
     }
 
@@ -62,7 +63,7 @@ final class ClipboardSyncSource: SyncSource {
         let everything = Set(changes.upserts.keys).union(changes.deletions)
         guard isActive(), store.isOpen else { return everything }
         async let decoded = Self.decode(changes.upserts)
-        guard let local = await Self.rows(of: kind, in: store.dbURL, imagesDir: store.imagesDir)
+        guard let local = await Self.rows(of: kind, in: store.database, imagesDir: store.imagesDir)
         else { return everything }
         var keys: [UUID: String] = [:]
         var arrivals: [ClipboardItem] = []
@@ -105,10 +106,10 @@ final class ClipboardSyncSource: SyncSource {
     /// Nil when the table couldn't be read to the end, which must pause rather than delete.
     @concurrent
     private static func rows(
-        of kind: ClipboardItem.Kind, in database: URL, imagesDir: URL
+        of kind: ClipboardItem.Kind, in database: ClipboardDatabase, imagesDir: URL
     ) async -> [String: [Row]]? {
         var rows: [String: [Row]] = [:]
-        let complete = ClipboardStore.forEachStoredItem(inDatabaseAt: database) { item in
+        let complete = ClipboardStore.forEachStoredItem(in: database) { item in
             guard item.kind == kind, let key = key(of: item, imagesDir: imagesDir) else { return }
             rows[key, default: []].append(
                 Row(id: item.id, createdAt: item.createdAt, pinnedAt: item.pinnedAt))
@@ -117,10 +118,10 @@ final class ClipboardSyncSource: SyncSource {
     }
 
     @concurrent
-    private static func encode(_ payload: Payload, imageAt path: String?) async -> Data? {
+    private static func encode(_ payload: Payload, imageAt path: String?, cipher: ClipboardImages?) async -> Data? {
         var payload = payload
         if let path {
-            guard let image = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+            guard let image = try? cipher?.read(URL(fileURLWithPath: path)) else { return nil }
             payload.image = image
         }
         return SyncPayload.encode(payload)

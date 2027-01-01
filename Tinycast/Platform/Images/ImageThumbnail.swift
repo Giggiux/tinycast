@@ -1,4 +1,5 @@
 import AppKit
+import ClipboardPrivacy
 import ImageIO
 import Synchronization
 
@@ -21,30 +22,30 @@ enum ImageThumbnail {
 
     /// Returns the decode directly, so an eviction mid-decode can't strand a placeholder.
     static func loadAsync(
-        _ url: URL, maxPixel: CGFloat, copyingWith helper: URL? = nil
+        _ url: URL, maxPixel: CGFloat, copyingWith helper: URL? = nil, cipher: ClipboardImages? = nil
     ) async -> NSImage? {
         if let cached = cached(url, maxPixel: maxPixel) { return cached }
         var decodable = url
-        if let helper, let copy = ImageDerivative.covering(url, maxPixel: Int(maxPixel.rounded(.up))),
-            await makeCopy(copy, of: url, helper: helper)
+        if let helper, let cipher, let copy = ImageDerivative.covering(url, maxPixel: Int(maxPixel.rounded(.up))),
+            await makeCopy(copy, of: url, helper: helper, cipher: cipher)
         {
             decodable = copy.url
         }
         // A tile scrolled away mid-copy must not fall back to the full-size decode it was avoiding.
         guard !Task.isCancelled else { return nil }
         return await Task.detached(priority: .userInitiated) { [decodable] in
-            if let image = decode(decodable, cachingAs: url, maxPixel: maxPixel) {
+            if let image = decode(decodable, cachingAs: url, maxPixel: maxPixel, cipher: cipher) {
                 return Decoded(image: image)
             }
             guard decodable != url else { return Decoded(image: nil) }
             // An unreadable copy is dropped so the next draw remakes it; the original shows now.
             ImageDerivative.queue.async { try? FileManager.default.removeItem(at: decodable) }
-            return Decoded(image: decode(url, cachingAs: url, maxPixel: maxPixel))
+            return Decoded(image: decode(url, cachingAs: url, maxPixel: maxPixel, cipher: cipher))
         }.value.image
     }
 
-    private static func decode(_ file: URL, cachingAs url: URL, maxPixel: CGFloat) -> NSImage? {
-        guard let cgImage = downsample(file, maxPixel: maxPixel) else { return nil }
+    private static func decode(_ file: URL, cachingAs url: URL, maxPixel: CGFloat, cipher: ClipboardImages?) -> NSImage? {
+        guard let cgImage = downsample(file, maxPixel: maxPixel, cipher: cipher, thumbnail: file != url) else { return nil }
         let image = NSImage(
             cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
         cache.store(
@@ -52,8 +53,17 @@ enum ImageThumbnail {
         return image
     }
 
-    private static func downsample(_ url: URL, maxPixel: CGFloat) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    private static func downsample(
+        _ url: URL, maxPixel: CGFloat, cipher: ClipboardImages?, thumbnail: Bool
+    ) -> CGImage? {
+        let source: CGImageSource?
+        if let cipher {
+            guard let data = try? cipher.read(url, thumbnail: thumbnail) else { return nil }
+            source = CGImageSourceCreateWithData(data as CFData, nil)
+        } else {
+            source = CGImageSourceCreateWithURL(url as CFURL, nil)
+        }
+        guard let source else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -66,20 +76,20 @@ enum ImageThumbnail {
     /// Waits on `ImageDerivative.queue`, off the cooperative pool, so a blob's delete waits it out.
     static func makeCopy(
         _ copy: ImageDerivative, of url: URL, helper: URL,
-        timeout: DispatchTimeInterval = .seconds(10)
+        timeout: DispatchTimeInterval = .seconds(10), cipher: ClipboardImages?
     ) async -> Bool {
+        guard let cipher else { return false }
         if exists(copy) { return true }
         let process = Process()
         process.executableURL = helper
-        process.arguments = ["thumbnail", url.path, copy.url.path, String(copy.edge)]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
+        process.arguments = ["thumbnail", String(copy.edge)]
         process.standardError = FileHandle.nullDevice
         let cancelled = Cancellation()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 ImageDerivative.queue.async {
-                    let made = run(process, making: copy, of: url, timeout: timeout, cancelled: cancelled)
+                    let made = run(
+                        process, making: copy, of: url, timeout: timeout, cancelled: cancelled, cipher: cipher)
                     continuation.resume(returning: made)
                 }
             }
@@ -91,10 +101,16 @@ enum ImageThumbnail {
 
     private static func run(
         _ process: Process, making copy: ImageDerivative, of url: URL,
-        timeout: DispatchTimeInterval, cancelled: Cancellation
+        timeout: DispatchTimeInterval, cancelled: Cancellation, cipher: ClipboardImages
     ) -> Bool {
         if exists(copy) { return true }
-        guard !cancelled.flag.withLock({ $0 }), let size = pixelSize(of: url),
+        let input = Pipe()
+        let output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        guard !cancelled.flag.withLock({ $0 }),
+            let bytes = try? cipher.read(url),
+            let size = pixelSize(of: bytes),
             Int(max(size.width, size.height)) > copy.edge,
             let exit = try? process.runObservingExit()
         else { return false }
@@ -102,9 +118,27 @@ enum ImageThumbnail {
         if cancelled.flag.withLock({ $0 }) { terminate(process) }
         let deadline = DispatchWorkItem { terminate(process) }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: deadline)
+        let data: Data?
+        do {
+            try input.sendInput(bytes)
+            data = try output.fileHandleForReading.readToEnd()
+        } catch {
+            terminate(process)
+            data = nil
+        }
         exit.wait()
         deadline.cancel()
-        return process.terminationStatus == 0 && exists(copy)
+        guard process.terminationStatus == 0, let data, !data.isEmpty,
+            !cancelled.flag.withLock({ $0 }) else { return false }
+        do {
+            var folder = copy.url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? folder.setResourceValues(values)
+            try cipher.write(data, to: copy.url, thumbnail: true)
+            return true
+        } catch { return false }
     }
 
     private final class Cancellation: Sendable {
@@ -122,7 +156,15 @@ enum ImageThumbnail {
 
     /// Pixel dimensions read from image metadata — no full decode.
     static func pixelSize(of url: URL) -> CGSize? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        pixelSize(CGImageSourceCreateWithURL(url as CFURL, nil))
+    }
+
+    static func pixelSize(of bytes: Data) -> CGSize? {
+        pixelSize(CGImageSourceCreateWithData(bytes as CFData, nil))
+    }
+
+    private static func pixelSize(_ source: CGImageSource?) -> CGSize? {
+        guard let source,
             let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = props[kCGImagePropertyPixelWidth] as? Int,
             let height = props[kCGImagePropertyPixelHeight] as? Int

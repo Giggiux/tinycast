@@ -1,5 +1,6 @@
+import ClipboardPrivacy
 import Foundation
-import SQLite3
+import SQLCipher
 
 // Spelled as the C macro in sqlite3.h, which isn't imported into Swift.
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -205,8 +206,6 @@ final class ClipboardStore {
     @ObservationIgnored private var textSearchMatches: [ClipboardItem] = []
 
     var maxAge: TimeInterval = ClipboardRetention.threeMonths.maxAge
-    /// Set when `open` discarded an unreadable file; iCloud Sync clears it after merging again.
-    var wasRebuilt = false
 
     /// One-entry memo so repeated renders reuse the FTS result; cleared when `items` changes.
     @ObservationIgnored private var searchCache:
@@ -219,8 +218,6 @@ final class ClipboardStore {
     nonisolated private static let memoryWindow = 1000
     /// The most unpinned rows any one query answers with, ordinary and OCR-only alike.
     nonisolated private static let searchLimit = 200
-    /// Long enough to outlast a sync merge, which holds the write lock on its own connection.
-    nonisolated private static let busyTimeout: Int32 = 5_000
     /// Above every row, which is what keeps rowid order the history's recency.
     nonisolated private static let nextRowID = "(SELECT COALESCE(MAX(rowid), 0) + 1 FROM items)"
 
@@ -290,7 +287,8 @@ final class ClipboardStore {
 
     /// Internal, not private: a backup names both to stream the table and adopt its blobs.
     let imagesDir: URL
-    let dbURL: URL
+    let database: ClipboardDatabase
+    @ObservationIgnored private(set) var imageCipher: ClipboardImages?
     @ObservationIgnored private var db: OpaquePointer?
     @ObservationIgnored private var insertStmt: OpaquePointer?
     @ObservationIgnored private var loadStmt: OpaquePointer?
@@ -301,26 +299,38 @@ final class ClipboardStore {
     @ObservationIgnored private var staleImagesStmt: OpaquePointer?
     @ObservationIgnored private var deleteStaleStmt: OpaquePointer?
 
-    /// `directory` defaults to the per-channel store; a suite passes a throwaway one.
-    init(directory: URL? = nil, opensDatabase: Bool = true) {
-        let base = directory ?? Self.defaultDirectory
-        imagesDir = base.appendingPathComponent("images", isDirectory: true)
-        dbURL = base.appendingPathComponent("clipboard.sqlite3")
+    convenience init(opensDatabase: Bool = true) {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.giggiux.tinycast"
+        let url = URL.applicationSupportDirectory.appending(path: bundleID).appending(path: "clipboard.sqlite3")
+        self.init(database: ClipboardDatabase(url: url, bundleID: bundleID), opensDatabase: opensDatabase)
+    }
+
+    init(database: ClipboardDatabase, opensDatabase: Bool = true) {
+        self.database = database
+        imagesDir = database.url.deletingLastPathComponent().appending(path: "images", directoryHint: .isDirectory)
         if opensDatabase { open() }
     }
 
-    /// Idempotent, so the coordinator can re-open the file when the feature is switched back on.
     func open() {
         guard db == nil else { return }
         try? FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
-        if openDatabase() { return }
-        // Captured, not authored: discard a corrupt or outdated database and start over.
-        closeDatabase()
-        for suffix in ["", "-wal", "-shm"] {
-            try? FileManager.default.removeItem(atPath: dbURL.path + suffix)
+        // A locked Keychain or wrong key must never trigger deletion or a plaintext fallback.
+        db = try? database.open(create: true)
+        guard db != nil else { return }
+        guard prepareDatabase(), let cipher = try? database.images(), prepareImages(cipher) else {
+            closeDatabase()
+            return
         }
-        wasRebuilt = true
-        if !openDatabase() { closeDatabase() }
+        imageCipher = cipher
+    }
+
+    private func prepareImages(_ cipher: ClipboardImages) -> Bool {
+        guard let statement = prepare("PRAGMA user_version") else { return false }
+        let version = sqlite3_step(statement) == SQLITE_ROW ? sqlite3_column_int(statement, 0) : -1
+        sqlite3_finalize(statement)
+        if version == 1 { return true }
+        guard version == 0, (try? cipher.migrate(in: imagesDir)) != nil else { return false }
+        return sqlite3_exec(db, "PRAGMA user_version=1", nil, nil, nil) == SQLITE_OK
     }
 
     var isOpen: Bool { db != nil }
@@ -332,14 +342,6 @@ final class ClipboardStore {
         captureGeneration = UUID()
         closeDatabase()
         items = []
-    }
-
-    /// Application Support, not Caches: a history the OS may reclaim is not a history.
-    private static var defaultDirectory: URL {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.abueammar.tinycast"
-        return FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(bundleID, isDirectory: true)
     }
 
     // Isolated so teardown may touch the main-actor pointers; the release is already on main.
@@ -399,12 +401,12 @@ final class ClipboardStore {
     }
 
     func addImage(_ data: Data, sourceBundleID: String?, capture: UUID) {
-        guard capture == captureGeneration else { return }
+        guard let imageCipher, capture == captureGeneration else { return }
         let url = imagesDir.appendingPathComponent(UUID().uuidString + ".png")
         let item = ClipboardItem(imagePath: url.path, sourceBundleID: sourceBundleID)
         // The blob write is multi-MB I/O; only the row insert returns to the main actor.
         Task.detached(priority: .utility) { [weak self] in
-            guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+            guard (try? imageCipher.write(data, to: url)) != nil else { return }
             await self?.insertCapture(item, from: capture)
         }
     }
@@ -423,7 +425,7 @@ final class ClipboardStore {
     ) async -> Set<UUID> {
         guard isOpen else { return Set(arrivals.map(\.id)).union(removed) }
         let failed = await Self.writeSynced(
-            arrivals, images: images, removing: removed, inDatabaseAt: dbURL, imagesDir: imagesDir)
+            arrivals, images: images, removing: removed, in: database, imagesDir: imagesDir)
         if isOpen { load() }
         return failed
     }
@@ -431,16 +433,16 @@ final class ClipboardStore {
     /// Bulk-insert from an import: original timestamps, external image paths, deduped.
     @discardableResult
     func importEntries(_ entries: [ClipboardItem]) async -> Int? {
-        let inserted = await Self.importByDate(entries, inDatabaseAt: dbURL)
+        let inserted = await Self.importByDate(entries, in: database)
         if !Task.isCancelled, isOpen, let inserted, inserted > 0 { load() }
         return inserted
     }
 
     @concurrent
-    private static func importByDate(_ entries: [ClipboardItem], inDatabaseAt url: URL) async -> Int? {
+    private static func importByDate(_ entries: [ClipboardItem], in database: ClipboardDatabase) async -> Int? {
         guard !Task.isCancelled else { return nil }
         // Oldest first so newest ends up with the highest rowid (load orders by rowid DESC).
-        return importStoredItems(inDatabaseAt: url, entries.sorted { $0.createdAt < $1.createdAt })
+        return importStoredItems(in: database, entries.sorted { $0.createdAt < $1.createdAt })
     }
 
     func promote(_ item: ClipboardItem) {
@@ -625,6 +627,12 @@ final class ClipboardStore {
         return URL(filePath: path, directoryHint: .inferFromPath)
     }
 
+    func imageData(for item: ClipboardItem) -> Data? {
+        guard let url = imageURL(for: item) else { return nil }
+        if ownsImage(of: item) { return try? imageCipher?.read(url) }
+        return try? Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
     func fileURL(for item: ClipboardItem) -> URL? {
         guard let path = item.filePath else { return nil }
         return URL(filePath: path, directoryHint: .inferFromPath)
@@ -732,11 +740,11 @@ final class ClipboardStore {
         textSearchFilter = filter
         let request = UUID()
         textSearchRequest = request
-        let url = dbURL
+        let database = self.database
         let residentIDs = query.count < 3 ? Set(items.map(\.id)) : nil
         textSearchTask = Task(priority: .userInitiated) { [weak self] in
             let worker = Task.detached(priority: .userInitiated) {
-                Self.extractedMatches(in: url, query: query, filter: filter, residentIDs: residentIDs)
+                Self.extractedMatches(in: database, query: query, filter: filter, residentIDs: residentIDs)
             }
             let matches = await withTaskCancellationHandler {
                 await worker.value
@@ -757,13 +765,9 @@ final class ClipboardStore {
     }
 
     nonisolated private static func extractedMatches(
-        in url: URL, query: String, filter: ClipboardFilter, residentIDs: Set<UUID>?
+        in database: ClipboardDatabase, query: String, filter: ClipboardFilter, residentIDs: Set<UUID>?
     ) -> [ClipboardItem] {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
-            sqlite3_close_v2(db)
-            return []
-        }
+        guard let db = try? database.open() else { return [] }
         defer { sqlite3_close_v2(db) }
         sqlite3_exec(db, "PRAGMA cache_size=-2048", nil, nil, nil)
         sqlite3_progress_handler(db, 1000, { _ in Task.isCancelled ? 1 : 0 }, nil)
@@ -939,7 +943,8 @@ final class ClipboardStore {
 
     /// Whether a path is inside our images directory; only those are ours to delete.
     nonisolated static func owns(_ path: String, in imagesDir: URL) -> Bool {
-        path.hasPrefix(imagesDir.path + "/")
+        let url = URL(filePath: path).standardizedFileURL
+        return url.deletingLastPathComponent().path == imagesDir.standardizedFileURL.path
     }
 
     private func prune() {
@@ -988,15 +993,12 @@ final class ClipboardStore {
         ImageDerivative.removeCopies(of: url)
     }
 
-    private func openDatabase() -> Bool {
+    private func prepareDatabase() -> Bool {
         guard
-            sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
-                == SQLITE_OK,
             sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;", nil, nil, nil)
                 == SQLITE_OK,
             sqlite3_exec(db, Self.schema, nil, nil, nil) == SQLITE_OK
         else { return false }
-        sqlite3_busy_timeout(db, Self.busyTimeout)
         insertStmt = prepare(Self.insertSQL)
         // Two indexed branches, deliberately not one OR. See docs/features/clipboard.md#store.
         loadStmt = prepare(
@@ -1056,19 +1058,23 @@ final class ClipboardStore {
         deleteStaleStmt = nil
         sqlite3_close_v2(db)
         db = nil
+        imageCipher = nil
     }
 
     /// An image row lands only with its blob on disk, and a blob goes only once its delete commits.
     @concurrent
     private static func writeSynced(
         _ arrivals: [ClipboardItem], images: [String: Data], removing removed: Set<UUID>,
-        inDatabaseAt url: URL, imagesDir: URL
+        in database: ClipboardDatabase, imagesDir: URL
     ) async -> Set<UUID> {
         var failed: Set<UUID> = []
         var written: [String] = []
+        let cipher = images.isEmpty ? nil : try? database.images()
         let arrivals = arrivals.filter { item in
             guard let path = item.imagePath, let data = images[path] else { return true }
-            guard (try? data.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil else {
+            guard let cipher, owns(path, in: imagesDir),
+                (try? cipher.write(data, to: URL(fileURLWithPath: path))) != nil
+            else {
                 failed.insert(item.id)
                 return false
             }
@@ -1077,7 +1083,7 @@ final class ClipboardStore {
         }
         guard
             let orphaned = commitSynced(
-                arrivals, removing: removed, inDatabaseAt: url, imagesDir: imagesDir)
+                arrivals, removing: removed, in: database, imagesDir: imagesDir)
         else {
             for path in written { removeBlob(atPath: path) }
             return failed.union(arrivals.map(\.id)).union(removed)
@@ -1088,16 +1094,11 @@ final class ClipboardStore {
 
     /// The owned blobs the removals freed, or nil once anything failed and the batch rolled back.
     nonisolated private static func commitSynced(
-        _ arrivals: [ClipboardItem], removing removed: Set<UUID>, inDatabaseAt url: URL,
+        _ arrivals: [ClipboardItem], removing removed: Set<UUID>, in database: ClipboardDatabase,
         imagesDir: URL
     ) -> [String]? {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
-            sqlite3_close_v2(db)
-            return nil
-        }
+        guard let db = try? database.open() else { return nil }
         defer { sqlite3_close_v2(db) }
-        sqlite3_busy_timeout(db, busyTimeout)
         guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return nil }
         guard let orphaned = deleteRows(removed, in: db, imagesDir: imagesDir),
             upsertRows(arrivals, in: db),
@@ -1165,22 +1166,22 @@ final class ClipboardStore {
 
     /// A committed count, including zero for all duplicates. A failed batch returns nil.
     nonisolated static func importStoredItems(
-        inDatabaseAt url: URL, adoptingImagesInto imagesDirectory: URL? = nil,
+        in database: ClipboardDatabase, adoptingImagesInto imagesDirectory: URL? = nil,
         _ items: some Sequence<ClipboardItem>
     ) -> Int? {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db else {
-            sqlite3_close_v2(db)
-            return nil
-        }
+        guard let db = try? database.open() else { return nil }
         defer { sqlite3_close_v2(db) }
-        sqlite3_busy_timeout(db, busyTimeout)
-        return importStoredItems(in: db, adoptingImagesInto: imagesDirectory, items)
+        var iterator = items.makeIterator()
+        return try? importRows(in: db, database: database, adoptingImagesInto: imagesDirectory) {
+            iterator.next().map { ($0, nil) }
+        }
     }
 
-    nonisolated static func importStoredItems(
-        in db: OpaquePointer, adoptingImagesInto imagesDirectory: URL?, _ items: some Sequence<ClipboardItem>
-    ) -> Int? {
+    /// The reader authenticates its final frame before returning nil. A thrown error rolls back.
+    nonisolated static func importRows(
+        in db: OpaquePointer, database: ClipboardDatabase, adoptingImagesInto imagesDirectory: URL?,
+        next: () throws -> (ClipboardItem, Data?)?
+    ) throws -> Int? {
         var keys: Set<Int> = []
         let complete = forEachStoredItem(in: db) { keys.insert(importKey($0)) }
         guard complete, let stmt = prepare(insertSQL, in: db) else { return nil }
@@ -1195,22 +1196,29 @@ final class ClipboardStore {
             }
         }
         var inserted = 0
-        for staged in items {
+        let cipher = try imagesDirectory.map { _ in try database.images() }
+        while let (staged, embedded) = try next() {
             guard !Task.isCancelled else { return nil }
             var item = adoptionTarget(staged, in: imagesDirectory)
-            guard keys.insert(importKey(item)).inserted else { continue }
-            if let directory = imagesDirectory, let source = staged.imagePath, let path = item.imagePath,
-                path != source, !matchesImage(at: path, source: source)
+            if let directory = imagesDirectory, let cipher, let source = staged.imagePath,
+                let path = item.imagePath, embedded != nil || path != source
             {
-                if FileManager.default.fileExists(atPath: path) {
-                    if alreadyRestored(source, createdAt: staged.createdAt, in: db, directory: directory) {
+                let bytes = try embedded ?? Data(contentsOf: URL(filePath: source), options: .mappedIfSafe)
+                if FileManager.default.fileExists(atPath: path),
+                    (try? cipher.read(URL(filePath: path))) != bytes
+                {
+                    if alreadyRestored(bytes, createdAt: staged.createdAt, in: db, directory: directory, cipher: cipher) {
                         continue
                     }
                     item = adoptionTarget(staged, in: directory, name: UUID().uuidString + ".png")
                 }
-                guard let target = item.imagePath, moveBlob(from: source, to: target) else { return nil }
-                adopted.append(target)
+                guard let target = item.imagePath, owns(target, in: directory) else { return nil }
+                if !FileManager.default.fileExists(atPath: target) {
+                    try cipher.write(bytes, to: URL(filePath: target))
+                    adopted.append(target)
+                }
             }
+            guard keys.insert(importKey(item)).inserted else { continue }
             guard bindAndInsert(stmt, item), sqlite3_changes(db) == 1 else { return nil }
             inserted += 1
         }
@@ -1239,14 +1247,8 @@ final class ClipboardStore {
             sourceBundleID: item.sourceBundleID, pinnedAt: item.pinnedAt)
     }
 
-    nonisolated private static func matchesImage(at path: String, source: String) -> Bool {
-        let url = URL(filePath: path)
-        return (try? url.resourceValues(forKeys: [.fileResourceTypeKey]).fileResourceType) == .regular
-            && FileManager.default.contentsEqual(atPath: path, andPath: source)
-    }
-
     nonisolated private static func alreadyRestored(
-        _ source: String, createdAt: Date, in db: OpaquePointer, directory: URL
+        _ bytes: Data, createdAt: Date, in db: OpaquePointer, directory: URL, cipher: ClipboardImages
     ) -> Bool {
         let sql = "SELECT image_path FROM items WHERE created_at = ? AND kind = 'image'"
         guard let stmt = prepare(sql, in: db) else { return false }
@@ -1254,7 +1256,7 @@ final class ClipboardStore {
         sqlite3_bind_double(stmt, 1, createdAt.timeIntervalSince1970)
         while sqlite3_step(stmt) == SQLITE_ROW {
             if let path = columnString(stmt, 0), owns(path, in: directory),
-                matchesImage(at: path, source: source)
+                (try? cipher.read(URL(filePath: path))) == bytes
             {
                 return true
             }
@@ -1262,23 +1264,12 @@ final class ClipboardStore {
         return false
     }
 
-    nonisolated private static func moveBlob(from source: String, to destination: String) -> Bool {
-        let from = URL(fileURLWithPath: source)
-        let to = URL(fileURLWithPath: destination)
-        return (try? FileManager.default.moveItem(at: from, to: to)) != nil
-            || (try? FileManager.default.copyItem(at: from, to: to)) != nil
-    }
-
     /// Every row, off-main; false if the read stopped early. `READWRITE`: a WAL reader writes `-shm`.
     @discardableResult
     nonisolated static func forEachStoredItem(
-        inDatabaseAt url: URL, _ body: (ClipboardItem) -> Void
+        in database: ClipboardDatabase, _ body: (ClipboardItem) -> Void
     ) -> Bool {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
-            sqlite3_close_v2(db)
-            return false
-        }
+        guard let db = try? database.open() else { return false }
         defer { sqlite3_close_v2(db) }
         return forEachStoredItem(in: db, body)
     }

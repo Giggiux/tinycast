@@ -38,7 +38,7 @@ extension ClipboardSuite {
             let receiver = try History()
             let bytes = Data("png bytes".utf8)
             let owned = sender.store.imagesDir.appending(path: UUID().uuidString + ".png")
-            try bytes.write(to: owned)
+            try sender.store.database.images().write(bytes, to: owned)
             await sender.store.importEntries([
                 ClipboardItem(imagePath: owned.path, sourceBundleID: nil),
                 ClipboardItem(imagePath: "/Users/someone/Pictures/elsewhere.png", sourceBundleID: nil)
@@ -51,7 +51,8 @@ extension ClipboardSuite {
             let path = try #require(receiver.store.items.first?.imagePath)
             let image = URL(filePath: path)
             #expect(image.lastPathComponent == owned.lastPathComponent)
-            #expect(try Data(contentsOf: image) == bytes)
+            #expect(try Data(contentsOf: image) != bytes)
+            #expect(try receiver.store.database.images().read(image) == bytes)
         }
 
         @Test func deletingAContentKeyRemovesEveryMatchingRow() async throws {
@@ -79,7 +80,7 @@ extension ClipboardSuite {
         @Test func anUnreadableHistoryPausesSync() async throws {
             let history = try History()
             history.store.addText("kept", sourceBundleID: nil)
-            let path = history.store.dbURL.path
+            let path = history.store.database.url.path
             try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path)
             defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path) }
 
@@ -90,7 +91,7 @@ extension ClipboardSuite {
             let sender = try History()
             let receiver = try History()
             let owned = sender.store.imagesDir.appending(path: UUID().uuidString + ".png")
-            try Data("png bytes".utf8).write(to: owned)
+            try sender.store.database.images().write(Data("png bytes".utf8), to: owned)
             await sender.store.importEntries([ClipboardItem(imagePath: owned.path, sourceBundleID: nil)])
             let path = receiver.store.imagesDir.path
             try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: path)

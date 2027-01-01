@@ -28,6 +28,12 @@ extension ClipboardSuite {
             #expect(text.localizedCaseInsensitiveContains("ALPINE RECEIPT 7391"))
         }
 
+        @Test func inMemoryImageTextIsRecognized() async throws {
+            let url = try Self.receipt(in: scratch)
+            let text = try await ClipboardTextExtractor.extract(imageData: Data(contentsOf: url))
+            #expect(text.localizedCaseInsensitiveContains("ALPINE RECEIPT 7391"))
+        }
+
         @Test func pdfKeepsEmbeddedTextAndRecognizesScannedPages() async throws {
             let url = scratch.url.appending(path: "mixed.pdf")
             try Self.writePDF(to: url, text: "EMBEDDED INVOICE 4826", scan: Self.receiptCanvas().image())

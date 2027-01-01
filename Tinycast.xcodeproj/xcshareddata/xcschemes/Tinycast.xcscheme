@@ -23,6 +23,23 @@
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
+      <PostActions>
+         <ExecutionAction ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Pin SQLCipher for self-signed Release builds"
+               scriptText = "&quot;$SRCROOT/Scripts/pin-sqlcipher.sh&quot;&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "51DBA6947AFD8275A0DF8DA0"
+                     BuildableName = "Tinycast.app"
+                     BlueprintName = "Tinycast"
+                     ReferencedContainer = "container:Tinycast.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PostActions>
    </BuildAction>
    <TestAction
       buildConfiguration = "Debug"

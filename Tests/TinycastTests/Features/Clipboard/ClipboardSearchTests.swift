@@ -154,7 +154,7 @@ extension ClipboardSuite {
                         imagePath: kind == .image ? "/fixture/\(index).png" : nil,
                         createdAt: date, sourceBundleID: nil, pinnedAt: index < 220 ? date : nil)
                 }
-                let inserted = ClipboardStore.importStoredItems(inDatabaseAt: store.dbURL, entries)
+                let inserted = ClipboardStore.importStoredItems(in: store.database, entries)
                 try #require(inserted == entries.count)
                 store.load()
             }
@@ -210,7 +210,7 @@ extension ClipboardSuite {
             private func candidates(for term: String) -> [ClipboardItem] {
                 guard term.count >= 3 else { return store.items }
                 var stored: [ClipboardItem] = []
-                ClipboardStore.forEachStoredItem(inDatabaseAt: store.dbURL) { stored.append($0) }
+                ClipboardStore.forEachStoredItem(in: store.database) { stored.append($0) }
                 return stored.reversed()
             }
 

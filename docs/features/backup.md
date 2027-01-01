@@ -11,6 +11,21 @@ forgotten.
 
 ## Invariants
 
+- **Clipboard export is opt-in.** The launcher export and initial Settings selection leave out
+  clipboard history. In Settings, choose Clipboard History and enter a strong, unique passphrase
+  of at least 12 characters twice. Only clipboard records and their images are encrypted.
+  Other categories, the manifest, entry counts and record sizes remain visible. Neither the
+  database key nor the passphrase enters the archive.
+- **Recovery.** Self-signed builds require a manual passphrase to restore encrypted history.
+  Keep it in a password manager. The launcher opens Backup settings for encrypted imports.
+  Builds with an authorized app Keychain group also offer Save passphrase in iCloud Keychain.
+  This stores one synchronizable password per export. Leave the field blank on import to try it,
+  or type the passphrase to override it. The launcher tries the saved password first and opens
+  Backup settings if it cannot unlock the file. Keep an independent copy. A successful Keychain
+  write does not confirm delivery to another Mac. The Macs need iCloud Keychain enabled, the same
+  Apple Account and compatible signed builds with access to the same Keychain group.
+  If saving fails, the exported archive remains usable.
+
 - **`SettingsBackup`'s mirror is hand-written, and reflection is never the fix.** `AppSettingsKey` owns
   every key `AppSettings` persists; `SettingsBackupCoverage` says which of them `SettingsData` carries,
   which are sourced from somewhere other than `UserDefaults`, and which are excluded **with a reason**.
@@ -33,9 +48,9 @@ forgotten.
 - **A selected library must be readable.** Export fails if Quicklinks is unavailable, the clipboard
   query fails or a chosen document folder cannot be listed. An unused default Notes or Snippets
   folder counts as empty. An available, empty Quicklinks library still exports an empty replacement.
-- **The file carries a format version and a reader accepts only its own.** That is a guard, not a
-  migration: the comparison is `==`, so an older and a newer file fail identically and by the same
-  statement. Writing it any other way is the first line of a backup-format migration, and there is none.
+- **Format 3** carries an encrypted clipboard stream and its UUID. Exports without clipboard
+  history retain format 2. Import still supports legacy format 2 JSONL and PNGs. Older archives and
+  existing copies in other backups remain readable to anyone with access to them.
 - **Custom quick actions, chat presets, AI chat history, MCP servers, dictation, Keychain material
   and anything in `Caches` never travel.** A custom action and a preset follow their own features'
   invariants ([quick-actions.md](quick-actions.md), [ai.md](ai.md)); chat history and API keys stay
@@ -79,8 +94,7 @@ settings.json              settings, shortcuts, favorites, hidden items, aliases
 quicklinks.json            quicklinks and their shortcuts
 custom-commands.json       custom commands and their shortcuts
 window-management.json     layouts, rooms, custom sizes and their shortcuts
-clipboard/items.jsonl      one clip per line
-clipboard/images/<uuid>.png
+clipboard/history.tcenc    authenticated clipboard records with embedded images
 snippets/<name>.md         copied verbatim
 notes/<name>.md            copied verbatim
 learning/{ranking,emoji,calculator}.json
@@ -95,11 +109,13 @@ quicklinks travel with their bindings and Settings & Shortcuts carries only bind
 item. Import reads each ticked file back through `slice(for:)` and applies it through the same
 field-by-field merge, adding into one summary.
 
-**Clipboard history is JSONL, everything else is JSON.** A single JSON array of 200,000 clips has to be
-built in memory to encode and again to decode; a line per clip is one small encode through an open
-`FileHandle` on the way out and one mapped read on the way back. Splitting on `\n` is legal precisely
-because a newline inside a clip is escaped as `\n` by the encoder and can never appear raw;
-`BackupArchiveTests` asserts the line count equals the clip count for exactly that reason.
+**Clipboard records stream individually.** A random 16-byte salt and PBKDF2-HMAC-SHA256 with
+600,000 iterations derive a 256-bit backup key from the UTF-8 passphrase. Each binary property
+list contains one clip, including its image bytes when present. The writer seals each record
+with AES-GCM and a fresh nonce before writing it to staging. Each record is limited to 256 MiB.
+The export UUID and record index are authenticated. An authenticated empty record, the manifest
+count and the end of the stream must agree before the database transaction can commit.
+Restored images are encrypted with the destination Mac’s image key. Thumbnails regenerate locally.
 
 **AppleArchive, LZFSE, and a deliberately narrow keyset.** `"TYP,PAT,DAT,MOD,MTM"` rather than
 `.defaultForArchive`: no `UID`/`GID`, which would restore another Mac's numeric owner, and no `IDX`,
@@ -118,8 +134,8 @@ holding a symbolic link: a link entry names no `..` at all, so the path filter p
 through one would leave the tree the caller chose. `BackupArchiveTests` builds both hostile archives
 header-by-header and asserts nothing escapes.
 
-**Staging lives in `Caches`, not `temporaryDirectory`.** It has to sit on the same volume as
-Application Support for a clipboard PNG to cross into the bundle as a hardlink rather than a copy.
+**Staging lives in Caches.** New exports stage only ciphertext for clipboard history.
+Legacy imports can stage plaintext until the staging tree is discarded.
 The main app stages, reads and applies a backup against its live stores. Settings picks the file and
 categories, confirms executable imports, and displays the result. Leaving the pane or closing
 Settings discards an unused preview. Once the main app starts an import, it keeps the staging tree
@@ -162,14 +178,15 @@ Per category:
 - **Settings & Shortcuts** merge field by field.
 - **Quicklinks**, **Custom Commands** and **Window Management** replace their libraries, then bind the
   shortcuts their slice carries. Importing custom commands hits `confirmExecutableImport` first.
-- **Clipboard** streams through `ClipboardStore.importStoredItems`, off the main actor and on its own
+- **Clipboard** streams through `ClipboardStore.importRows`, off the main actor and on its own
   connection: a restored history runs past the memory window and must never sit in memory or freeze the
   UI. A row is deduped on its text, or on the path its image takes; the blob keeps the name the bundle
-  gave it, so importing one file twice lands on the same path and adds nothing. A database rebuild
+  gave it, so importing one file twice lands on the same path and adds nothing. An interrupted write
   can leave an image without a row. Restore reuses it if the bytes match, or picks a fresh filename
   if they differ. Only a file inside `imagesDir` is one retention can ever reclaim.
   The import reports only committed rows. If an insert or commit fails, the clipboard batch rolls
-  back, newly adopted images are removed and the review reports the failure. Other categories continue.
+  back and newly adopted images are removed. A selected encrypted clipboard is restored first.
+  If unlocking or restoring it fails, other categories remain unchanged.
 - **Snippets** merge by name, body and keyword. The repository reads disk under the batch write
   lock, so duplicates within one batch and repeat imports are skipped even with Snippets off.
   Importing snippets leaves the switch alone.

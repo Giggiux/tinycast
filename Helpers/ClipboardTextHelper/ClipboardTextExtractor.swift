@@ -28,12 +28,21 @@ nonisolated enum ClipboardTextExtractor {
             size <= maximumFileBytes
         else { return "" }
         if isPDF { return try await extractPDF(url) }
-        guard let image = autoreleasepool(invoking: { image(at: url) }) else { throw Failure.unreadable }
+        guard let image = autoreleasepool(invoking: { image(CGImageSourceCreateWithURL(url as CFURL, nil)) })
+        else { throw Failure.unreadable }
         return bounded(try await recognize(image))
     }
 
-    private static func image(at url: URL) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+    static func extract(imageData: Data) async throws -> String {
+        guard imageData.count <= maximumFileBytes else { return "" }
+        guard let image = image(CGImageSourceCreateWithData(imageData as CFData, nil)) else {
+            throw Failure.unreadable
+        }
+        return bounded(try await recognize(image))
+    }
+
+    private static func image(_ source: CGImageSource?) -> CGImage? {
+        guard let source,
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = properties[kCGImagePropertyPixelWidth] as? Double,
             let height = properties[kCGImagePropertyPixelHeight] as? Double,

@@ -80,9 +80,9 @@ an intact folder can sync the deletion of its last file.
 - **The clipboard is opt-in, and only what it captured itself travels.** `isOptIn` categories
   start off and live in `iCloudSyncOptedInCategories`. Text is keyed by a hash of its content, so a
   repeat or a Universal Clipboard echo is one entry; an image is keyed by its owned blob's name.
-  A copied file is a path and stays home, and recognized text is each Mac's own. When
-  `ClipboardStore` rebuilds an unreadable database it sets `wasRebuilt`, and both categories join
-  again rather than reading the empty file as deletions.
+  A copied file is a path and stays home, and recognized text is each Mac's own.
+  When the database is closed or unreadable, clipboard snapshots return nil to pause sync.
+  The local Keychain key never travels with synced items.
 - **`iCloudSyncEnabled` and the category choices never ride a backup or `settings.json`.** Sync
   sends this Mac's data off it, so only the pane may turn it on.
 

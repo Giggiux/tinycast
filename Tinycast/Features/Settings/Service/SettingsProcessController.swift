@@ -328,18 +328,29 @@ final class SettingsProcessController {
             discardStagedBackup()
             stagedBackup = (preview, staging)
             return .backupPreview(preview)
-        case .apply(let id, let categories):
+        case .apply(let id, let categories, let passphrase):
             guard let stagedBackup, stagedBackup.preview.id == id else { throw CancellationError() }
             self.stagedBackup = nil
-            defer { stagedBackup.staging.discard() }
             let selected = categories.intersection(stagedBackup.preview.manifest.categories)
-            let summary = await Task {
-                await BackupApplier.apply(selected, from: stagedBackup.staging.bundle, to: core)
-            }.value
-            return .backupReport(BackupActions.report(summary))
-        case .export(let destination, let categories):
+            do {
+                let summary = try await Task {
+                    try await BackupApplier.apply(
+                        selected, from: stagedBackup.staging.bundle, to: core,
+                        manifest: stagedBackup.preview.manifest, passphrase: passphrase)
+                }.value
+                stagedBackup.staging.discard()
+                return .backupReport(BackupActions.report(summary))
+            } catch {
+                if !Task.isCancelled, self.stagedBackup == nil {
+                    self.stagedBackup = stagedBackup
+                } else {
+                    stagedBackup.staging.discard()
+                }
+                throw error
+            }
+        case .export(let destination, let categories, let passphrase, let save):
             let result = try await BackupActions.exportBackup(
-                core: core, categories: categories, to: destination)
+                core: core, categories: categories, to: destination, passphrase: passphrase, save: save)
             return .backupReport(BackupReport(message: BackupActions.exportText(result)))
         case .importRaycast(let url, let passphrase, let options):
             let result = try await Task {

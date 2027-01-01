@@ -51,6 +51,11 @@ final class ClipboardCoordinator {
             return
         }
         clipboardStore.open()
+        guard clipboardStore.isOpen else {
+            clipboardManager.stop()
+            core.showMessage(String(localized: "Couldn't read Clipboard History."), tone: .danger)
+            return
+        }
         clipboardStore.maxAge = settings.clipboardRetention.maxAge
         clipboardManager.start()
         core.applyClipboardTextSearch()
@@ -194,6 +199,10 @@ final class ClipboardCoordinator {
     /// Reachable with the feature off, so what was kept before can still be erased afterwards.
     func clearHistory() {
         clipboardStore.open()
+        guard clipboardStore.isOpen else {
+            core.showMessage(String(localized: "Couldn't read Clipboard History."), tone: .danger)
+            return
+        }
         clipboardStore.clearAll()
         if !settings.clipboardEnabled { clipboardStore.close() }
     }
@@ -228,6 +237,13 @@ final class ClipboardCoordinator {
 
     /// Nil only for a vanished file or image, which the HUD reports rather than hand over a dead path.
     func dragPayload(for item: ClipboardItem) -> ClipDragPayload? {
+        if clipboardStore.ownsImage(of: item) {
+            guard let url = clipboardStore.imageURL(for: item), let data = clipboardStore.imageData(for: item) else {
+                reportUnavailable(item)
+                return nil
+            }
+            return .image(url, data)
+        }
         let payload = item.dragPayload
         guard case .file = payload else { return payload }
         return clipURL(for: item).map(ClipDragPayload.file)
@@ -259,7 +275,8 @@ final class ClipboardCoordinator {
                 let exists = await Task.detached { FileManager.default.fileExists(atPath: path) }.value
                 try Task.checkCancellation()
                 guard exists else { return reportUnavailable(item) }
-                let text = try await ClipboardTextWorker.extract(item)
+                let text = try await ClipboardTextWorker.extract(
+                    item, directory: clipboardStore.imagesDir, cipher: clipboardStore.imageCipher)
                 guard !text.isEmpty else {
                     return core.showMessage(String(localized: "No text found"), tone: .neutral)
                 }
@@ -278,6 +295,7 @@ final class ClipboardCoordinator {
 
     /// Nil once the file is gone, so every action reports rather than silently no-opping.
     private func clipURL(for item: ClipboardItem) -> URL? {
+        guard !clipboardStore.ownsImage(of: item) else { return nil }
         let url = clipboardStore.imageURL(for: item) ?? clipboardStore.fileURL(for: item)
         guard let url, FileManager.default.fileExists(atPath: url.path) else {
             reportUnavailable(item)

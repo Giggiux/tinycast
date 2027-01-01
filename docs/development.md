@@ -6,7 +6,7 @@ verifying a change is [testing.md](testing.md).
 ## Requirements
 
 - An Apple silicon Mac running macOS 26 or later.
-- Xcode 27 with Swift 6.4 or later. All three package manifests require Swift tools 6.4.
+- Xcode 27 with Swift 6.4 or later. All package manifests require Swift tools 6.4.
 - SwiftLint for linting (`brew install swiftlint`).
 - Node, for the generators and the local stub servers some test suites start. It is the only
   scripting runtime here; building the app still needs none of it.
@@ -43,7 +43,11 @@ Xcode, prefix with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` (t
 The native Xcode project owns the app bundle, entitlements, signing and helper embedding.
 [Package.swift](../Package.swift) gives SwiftPM the app sources as a library for indexing and tests.
 Launch the app through Xcode or VS Code's F5 so it has a bundle identity. Xcode uses the package's
-`FileIndexing`, `DictationCore` and `ProcessIO` libraries and the two packages under `Packages/`.
+`FileIndexing`, `DictationCore` and `ProcessIO` libraries and the three packages under `Packages/`.
+The first build resolves the pinned SQLCipher framework through `ClipboardPrivacy`.
+For iCloud Keychain backup passwords, use a development team and a provisioning profile
+granting access to the app’s default Keychain group. Use the same team and bundle identifier
+on each Mac. The default local signing identity is sufficient for manual passphrase restores.
 Both Xcode and SwiftPM discover files in their target folders automatically. Add new app sources in
 `Tinycast/`, helper code in `Helpers/<target>/` and shared library code in `Sources/<module>/`.
 

@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import SQLite3
+import SQLCipher
 import Synchronization
 import Testing
 

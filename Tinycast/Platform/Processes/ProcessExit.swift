@@ -23,3 +23,13 @@ struct ProcessExit: Sendable {
         semaphore.signal()
     }
 }
+
+extension Pipe {
+    /// A cancelled helper may exit while its input is still being written.
+    func sendInput(_ data: Data) throws {
+        let handle = fileHandleForWriting
+        defer { try? handle.close() }
+        guard fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else { throw CocoaError(.fileWriteUnknown) }
+        try handle.write(contentsOf: data)
+    }
+}

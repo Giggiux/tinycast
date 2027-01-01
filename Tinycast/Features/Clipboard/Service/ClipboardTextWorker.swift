@@ -1,3 +1,4 @@
+import ClipboardPrivacy
 import Foundation
 
 /// Runs one `ClipboardTextHelper` per item, so Vision's allocations leave with the child process.
@@ -11,23 +12,32 @@ nonisolated enum ClipboardTextWorker {
     private static let queue = DispatchQueue(
         label: "com.tinycast.clipboard-text", qos: .background, attributes: .concurrent)
 
-    static func extract(_ item: ClipboardItem) async throws -> String {
+    @concurrent
+    static func extract(_ item: ClipboardItem, directory: URL, cipher: ClipboardImages?) async throws -> String {
         guard let path = item.imagePath ?? item.filePath else { return "" }
         let kind = item.kind == .image ? ClipboardFileKind.image : ClipboardFileKind.of(path: path)
         guard kind == .image || kind == .pdf else { return "" }
+        let url = URL(fileURLWithPath: path)
+        var input: Data?
+        if item.kind == .image, ClipboardStore.owns(path, in: directory) {
+            guard let cipher else { throw Failure.recognition }
+            input = try cipher.read(url)
+            guard (input?.count ?? 0) <= 32_000_000 else { return "" }
+        }
         return try await extract(
-            at: URL(fileURLWithPath: path), isPDF: kind == .pdf, executable: HelperExecutable.clipboard)
+            at: url, isPDF: kind == .pdf, executable: HelperExecutable.clipboard, input: input)
     }
 
     static func extract(
-        at url: URL, isPDF: Bool, executable: URL, timeout: Duration = .seconds(60)
+        at url: URL, isPDF: Bool, executable: URL, timeout: Duration = .seconds(60), input: Data? = nil
     ) async throws -> String {
         try Task.checkCancellation()
         let process = Process()
         let output = Pipe()
         process.executableURL = executable
-        process.arguments = [isPDF ? "pdf" : "image", url.path]
-        process.standardInput = FileHandle.nullDevice
+        let pipe = Pipe()
+        process.arguments = input == nil ? [isPDF ? "pdf" : "image", url.path] : ["image-stdin", "-"]
+        if input == nil { process.standardInput = FileHandle.nullDevice } else { process.standardInput = pipe }
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.qualityOfService = .background
@@ -41,6 +51,7 @@ nonisolated enum ClipboardTextWorker {
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 queue.async {
+                    if let input { try? pipe.sendInput(input) }
                     continuation.resume(returning: collect(from: process, awaiting: exit, reading: output))
                 }
             }

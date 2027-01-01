@@ -17,6 +17,7 @@
 		734A9EB8A230A44DEA8F8170 /* DictationCore in Frameworks */ = {isa = PBXBuildFile; productRef = A57A2E80A46B7C3D0AA46D58 /* DictationCore */; };
 		9583044B0D2A22B8C2F47B5E /* FileIndexing in Frameworks */ = {isa = PBXBuildFile; productRef = 309DF20801974EB74FA13860 /* FileIndexing */; };
 		9CB6AE756ECD2CB3A976A40E /* $(DICTATION_EXECUTABLE_NAME).app in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = D2B73EEB29DA08853752EBAD /* $(DICTATION_EXECUTABLE_NAME).app */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		ABC9278E2303951ED8BFF000 /* ClipboardPrivacy in Frameworks */ = {isa = PBXBuildFile; productRef = ABC9278E2303951ED8BFF001 /* ClipboardPrivacy */; };
 		AF04BEDD1792ACA87B06E32B /* CalculatorEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 9D2EE012483F8D40618B1A07 /* CalculatorEngine */; };
 		FCF4C8F1689558A105FB8F8E /* FileIndexing in Frameworks */ = {isa = PBXBuildFile; productRef = 5ABADF16B7160B6CFE01C9FF /* FileIndexing */; };
 /* End PBXBuildFile section */
@@ -87,6 +88,7 @@
 		C2133DE3A989008016DB2793 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
 		CEE5FA2E56073002C2DA6D6A /* ClipboardTextHelper */ = {isa = PBXFileReference; includeInIndex = 0; path = ClipboardTextHelper; sourceTree = BUILT_PRODUCTS_DIR; };
 		D2B73EEB29DA08853752EBAD /* $(DICTATION_EXECUTABLE_NAME).app */ = {isa = PBXFileReference; lastKnownFileType = wrapper.application; name = "$(DICTATION_EXECUTABLE_NAME).app"; path = "$(BUILT_PRODUCTS_DIR)/$(DICTATION_EXECUTABLE_NAME).app"; sourceTree = "<group>"; };
+		ABC9278E2303951ED8BFF002 /* ClipboardPrivacy */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ClipboardPrivacy; path = Packages/ClipboardPrivacy; sourceTree = SOURCE_ROOT; };
 		EECB603265B6F856A4DD3353 /* CalculatorEngine */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CalculatorEngine; path = Packages/CalculatorEngine; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
@@ -227,6 +229,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				ABC9278E2303951ED8BFF000 /* ClipboardPrivacy in Frameworks */,
 				AF04BEDD1792ACA87B06E32B /* CalculatorEngine in Frameworks */,
 				4E2E823C3770CECA7197A322 /* SyntaxHighlighting in Frameworks */,
 				734A9EB8A230A44DEA8F8170 /* DictationCore in Frameworks */,
@@ -262,6 +265,7 @@
 		46BAAFE4F1C44EF7E3F8BC56 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
+				ABC9278E2303951ED8BFF002 /* ClipboardPrivacy */,
 				EECB603265B6F856A4DD3353 /* CalculatorEngine */,
 				5DFCB83AE3F94B2A763E407C /* SyntaxHighlighting */,
 			);
@@ -408,6 +412,7 @@
 			);
 			name = Tinycast;
 			packageProductDependencies = (
+				ABC9278E2303951ED8BFF001 /* ClipboardPrivacy */,
 				9D2EE012483F8D40618B1A07 /* CalculatorEngine */,
 				50EFFD859DA1440BBFA4D233 /* SyntaxHighlighting */,
 				A57A2E80A46B7C3D0AA46D58 /* DictationCore */,
@@ -517,6 +522,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				480294C96F7DACFE96B0DCBF /* XCLocalSwiftPackageReference "." */,
+				ABC9278E2303951ED8BFF003 /* XCLocalSwiftPackageReference "Packages/ClipboardPrivacy" */,
 				457A19181B464AC93A841C60 /* XCLocalSwiftPackageReference "Packages/CalculatorEngine" */,
 				A1A5FABB99C63F794B300D5E /* XCLocalSwiftPackageReference "Packages/SyntaxHighlighting" */,
 			);
@@ -815,7 +821,7 @@
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
 				TINYCAST_APS_ENVIRONMENT = development;
-				TINYCAST_BUNDLE_IDENTIFIER = com.abueammar.tinycast.dev;
+				TINYCAST_BUNDLE_IDENTIFIER = com.giggiux.tinycast.dev;
 				TINYCAST_CLOUDKIT_ENVIRONMENT = Development;
 				TINYCAST_ENTITLEMENTS = Tinycast/Tinycast.entitlements;
 				TINYCAST_PRODUCT_NAME = "Tinycast (Debug)";
@@ -959,7 +965,7 @@
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
 				TINYCAST_APS_ENVIRONMENT = production;
-				TINYCAST_BUNDLE_IDENTIFIER = com.abueammar.tinycast;
+				TINYCAST_BUNDLE_IDENTIFIER = com.giggiux.tinycast;
 				TINYCAST_CLOUDKIT_ENVIRONMENT = Production;
 				TINYCAST_ENTITLEMENTS = Tinycast/Tinycast.entitlements;
 				TINYCAST_PRODUCT_NAME = Tinycast;
@@ -1014,11 +1020,11 @@
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG TINYCAST_UI_TESTS";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
-				TINYCAST_BUNDLE_IDENTIFIER = com.abueammar.tinycast.dev.e2e;
+				TINYCAST_BUNDLE_IDENTIFIER = com.giggiux.tinycast.dev.e2e;
 				TINYCAST_URL_SCHEME = "tinycast-dev-e2e";
 			};
 			name = EndToEnd;
@@ -1216,6 +1222,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		ABC9278E2303951ED8BFF003 /* XCLocalSwiftPackageReference "Packages/ClipboardPrivacy" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ClipboardPrivacy;
+		};
 		457A19181B464AC93A841C60 /* XCLocalSwiftPackageReference "Packages/CalculatorEngine" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/CalculatorEngine;
@@ -1231,6 +1241,10 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		ABC9278E2303951ED8BFF001 /* ClipboardPrivacy */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ClipboardPrivacy;
+		};
 		178CFDEB3EBDCC23A9A89D7F /* ProcessIO */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = ProcessIO;

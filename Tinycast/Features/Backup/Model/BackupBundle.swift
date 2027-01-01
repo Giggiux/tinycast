@@ -22,6 +22,7 @@ struct BackupBundle: Sendable {
         root.appendingPathComponent(category.descriptor.subpath)
     }
 
+    var encryptedClipboardURL: URL { location(of: .clipboard).appending(path: "history.tcenc") }
     var clipboardItemsURL: URL { location(of: .clipboard).appendingPathComponent("items.jsonl") }
     var clipboardImagesDirectory: URL {
         location(of: .clipboard).appendingPathComponent("images", isDirectory: true)
@@ -54,33 +55,6 @@ struct BackupBundle: Sendable {
 
     // MARK: - Clipboard, a line at a time
 
-    /// One clip per line; a newline inside a clip is escaped, so `\n` only ever separates.
-    struct ClipboardWriter: ~Copyable {
-        private let handle: FileHandle
-        /// Compact, not pretty-printed: a pretty object spans lines and breaks the separator.
-        private let encoder: JSONEncoder
-
-        init(url: URL) throws {
-            FileManager.default.createFile(atPath: url.path, contents: nil)
-            handle = try FileHandle(forWritingTo: url)
-            encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-        }
-
-        func write(_ item: BackupClipboardItem) throws {
-            var line = try encoder.encode(item)
-            line.append(0x0A)
-            try handle.write(contentsOf: line)
-        }
-
-        deinit { try? handle.close() }
-    }
-
-    func clipboardWriter() throws -> ClipboardWriter {
-        try ClipboardWriter(url: clipboardItemsURL)
-    }
-
     /// Mapped and decoded lazily, so a gigabyte of history costs one clip of resident memory.
     func clipboardItems() -> some Sequence<BackupClipboardItem> {
         let data = (try? Data(contentsOf: clipboardItemsURL, options: .mappedIfSafe)) ?? Data()
@@ -103,8 +77,13 @@ struct BackupBundle: Sendable {
         guard let data = try? Data(contentsOf: manifestURL),
             let manifest = try? Self.decoder.decode(BackupManifest.self, from: data)
         else { throw .unreadable }
-        guard manifest.format == BackupManifest.currentFormat else {
+        let encrypted = manifest.format == BackupManifest.encryptedFormat && manifest.clipboardID != nil
+            && manifest.categories.contains(.clipboard) && manifest.count(.clipboard) >= 0
+        guard encrypted || (manifest.format == BackupManifest.currentFormat && manifest.clipboardID == nil) else {
             throw .unsupportedFormat(found: manifest.format)
+        }
+        if !encrypted, FileManager.default.fileExists(atPath: encryptedClipboardURL.path) {
+            throw .unreadable
         }
         return manifest
     }

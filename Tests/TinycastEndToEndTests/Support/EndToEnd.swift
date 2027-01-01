@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Testing
 import XCUIAutomation
 
@@ -21,7 +22,7 @@ enum Launch: String, Sendable {
 }
 
 enum EndToEnd {
-    static let bundleID = "com.abueammar.tinycast.dev.e2e"
+    static let bundleID = "com.giggiux.tinycast.dev.e2e"
     static let testCommandEscape = ProcessInfo.processInfo.environment["TINYCAST_TEST_COMMAND_ESCAPE"] == "1"
     static let testClipboard = ProcessInfo.processInfo.environment["TINYCAST_TEST_CLIPBOARD"] == "1"
     static let helloPath = ProcessInfo.processInfo.environment["TINYCAST_TEST_HELLO_BUNDLE"]
@@ -78,6 +79,8 @@ enum EndToEnd {
             for key in ["CFFIXED_USER_HOME", "HOME", "ZDOTDIR"] {
                 app.launchEnvironment[key] = home.path
             }
+            let key = SymmetricKey(size: .bits256)
+            app.launchEnvironment["TINYCAST_TEST_KEY"] = key.withUnsafeBytes { Data($0).base64EncodedString() }
             app.launchArguments = [
                 "-AppleLanguages", "(en)", "-animationsEnabled", "NO", "-automaticallyCheckForUpdates", "NO",
                 "-iCloudSyncEnabled", "NO", "-fileSearchEnabled", "NO",

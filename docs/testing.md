@@ -98,7 +98,7 @@ xcodebuild test -project Tinycast.xcodeproj -scheme TinycastEndToEnd -destinatio
 ```
 
 The `EndToEnd` configuration builds the same app target with Debug behavior, a dedicated
-`com.abueammar.tinycast.dev.e2e` identifier, and no iCloud entitlement. Swift Testing drives
+`com.giggiux.tinycast.dev.e2e` identifier, and no iCloud entitlement. Swift Testing drives
 the app through XCUIAutomation. Each case gets a temporary home with a fresh exchange rate
 cache. Relaunches within a case reuse that home. The runner terminates the test app and restores
 the previous app after each case.

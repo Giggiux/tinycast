@@ -178,7 +178,6 @@ final class CloudSyncCoordinator {
             observeFolders(generation: generation)
             observeWake()
             startRefreshing()
-            forgetRebuiltClipboard()
             await session.start(database: container.privateCloudDatabase)
             refreshCounts()
         }
@@ -270,37 +269,24 @@ final class CloudSyncCoordinator {
         }
     }
 
-    /// A new folder or a rebuilt clipboard is a different set of items, so it merges, never deletes.
+    /// A new folder is a different set of items, so it merges, never deletes.
     private func observeFolders(generation: Int) {
         let folders = (core.notesStore.notesDirectory, core.snippetsStore.snippetsDirectory)
         withObservationTracking {
             _ = core.notesStore.notesDirectory
             _ = core.snippetsStore.snippetsDirectory
-            _ = core.clipboardStore.wasRebuilt
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, generation == self.generation, let session else { return }
                 observeFolders(generation: generation)
                 let notesMoved = folders.0 != self.core.notesStore.notesDirectory
                 let snippetsMoved = folders.1 != self.core.snippetsStore.snippetsDirectory
-                let rebuilt = forgetRebuiltClipboard()
-                guard notesMoved || snippetsMoved || rebuilt else { return }
+                guard notesMoved || snippetsMoved else { return }
                 if notesMoved { forget(.notes) }
                 if snippetsMoved { forget(.snippets) }
                 await session.join()
             }
         }
-    }
-
-    @discardableResult
-    private func forgetRebuiltClipboard() -> Bool {
-        guard core.clipboardStore.wasRebuilt else { return false }
-        core.clipboardStore.wasRebuilt = false
-        store.update { state in
-            state.ledger.forget(.clipboardText)
-            state.ledger.forget(.clipboardImages)
-        }
-        return true
     }
 
     private func schedule(_ id: SyncSourceID) {

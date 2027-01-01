@@ -72,6 +72,8 @@ enum BackupCategory: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 
     static let all = Set(BackupCategory.allCases)
+    // Including clipboard history requires a passphrase in Settings.
+    static let defaultExport = all.subtracting([.clipboard])
 
     /// Declaration order, so the picker, the manifest and the summary all list the same way.
     static func ordered(_ selection: Set<BackupCategory>) -> [BackupCategory] {

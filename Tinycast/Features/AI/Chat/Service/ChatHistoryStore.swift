@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import SQLite3
+import SQLCipher
 
 private let chatSQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 

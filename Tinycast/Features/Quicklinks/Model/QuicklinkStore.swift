@@ -1,5 +1,5 @@
 import Foundation
-import SQLite3
+import SQLCipher
 
 // Spelled as the C macro in sqlite3.h, which isn't imported into Swift.
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)

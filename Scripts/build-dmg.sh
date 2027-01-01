@@ -20,6 +20,7 @@ xcodebuild -project Tinycast.xcodeproj -scheme Tinycast -configuration Release \
     build
 
 APP="$DERIVED/Build/Products/Release/Tinycast.app"
+./Scripts/check-local-launch.sh "$APP"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 DMG="build/Tinycast-${VERSION}.dmg"
 

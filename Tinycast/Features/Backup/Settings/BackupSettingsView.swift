@@ -12,7 +12,11 @@ struct BackupSettingsView: View {
     @State private var status: Status?
     @State private var selection: RaycastImportOptions = .all
     @State private var isRaycastExport = false
-    @State private var exportSelection = BackupCategory.all
+    @State private var exportPassword = ""
+    @State private var confirmation = ""
+    @State private var importPassword = ""
+    @State private var saveInKeychain = false
+    @State private var exportSelection = BackupCategory.defaultExport
     @State private var importSelection: Set<BackupCategory> = []
     @State private var exporting = false
     @State private var importingBackup = false
@@ -70,13 +74,22 @@ struct BackupSettingsView: View {
                     if exporting {
                         ProgressView().controlSize(.small)
                     } else {
-                        Button("Export…") { runExport() }.disabled(exportSelection.isEmpty)
+                        Button("Export…") { runExport() }.disabled(!canExport)
                     }
                 } label: {
                     SettingsRowTitle(.backupExport, "Export Backup")
                     Text("The ticked items, as one .tinycast file.")
                 }
                 BackupCategorySelection(selection: $exportSelection)
+                if exportSelection.contains(.clipboard) {
+                    SecureField("Passphrase", text: $exportPassword)
+                    SecureField("Confirm passphrase", text: $confirmation)
+                    Text("Use at least 12 characters.").foregroundStyle(.secondary)
+                    if BackupKeychain.isEntitled {
+                        Toggle("Save passphrase in iCloud Keychain", isOn: $saveInKeychain)
+                        Text("Keep a separate copy in case sync is unavailable.").foregroundStyle(.secondary)
+                    }
+                }
                 if let exportStatus { statusRow(exportStatus) }
             } header: {
                 SettingsSectionHeader(.backupExport)
@@ -103,12 +116,18 @@ struct BackupSettingsView: View {
                 if let manifest = preview?.manifest {
                     BackupCategorySelection(
                         selection: $importSelection, available: available(in: manifest))
+                    if manifest.clipboardID != nil, importSelection.contains(.clipboard) {
+                        SecureField("Passphrase", text: $importPassword)
+                        if BackupKeychain.isEntitled {
+                            Text("Leave blank to use iCloud Keychain.").foregroundStyle(.secondary)
+                        }
+                    }
                     LabeledContent {
                         if importingBackup {
                             ProgressView().controlSize(.small)
                         } else {
                             Button("Import") { runBackupImport() }
-                                .disabled(importSelection.isEmpty)
+                                .disabled(!canImport)
                         }
                     } label: {
                         Text("Import")
@@ -177,6 +196,9 @@ struct BackupSettingsView: View {
         .formStyle(.grouped)
         .settingsScrollTarget(.backup)
         .onDisappear {
+            exportPassword = ""
+            confirmation = ""
+            importPassword = ""
             preparingBackup?.cancel()
             preparingBackup = nil
             if !importingBackup { discardPreview() }
@@ -231,17 +253,27 @@ struct BackupSettingsView: View {
             })
     }
 
+    private var canExport: Bool {
+        !exportSelection.isEmpty && (!exportSelection.contains(.clipboard)
+            || (exportPassword.count >= 12 && exportPassword.utf8.elementsEqual(confirmation.utf8)))
+    }
+
     private func runExport() {
-        guard !exporting,
+        guard !exporting, canExport,
             let destination = BackupActions.chooseSaveLocation(named: "Tinycast", type: .tinycastBackup)
         else { return }
         exporting = true
         exportStatus = nil
         let categories = exportSelection
+        let password = categories.contains(.clipboard) ? exportPassword : ""
+        let save = BackupKeychain.isEntitled && saveInKeychain && categories.contains(.clipboard)
         Task {
             defer { exporting = false }
             do {
-                let report = try await mainApp.runBackup(.export(destination, categories))
+                let report = try await mainApp.runBackup(
+                    .export(destination, categories, passphrase: password, save: save))
+                exportPassword = ""
+                confirmation = ""
                 exportStatus = .success(report.message)
             } catch is CancellationError {
             } catch {
@@ -268,17 +300,20 @@ struct BackupSettingsView: View {
         }
     }
 
+    private var canImport: Bool {
+        guard let preview, !importSelection.isEmpty else { return false }
+        let encrypted = preview.manifest.clipboardID != nil && importSelection.contains(.clipboard)
+        return !encrypted || !importPassword.isEmpty || BackupKeychain.isEntitled
+    }
+
     private func runBackupImport() {
-        guard let preview, !importingBackup, !importSelection.isEmpty else { return }
+        guard let preview, !importingBackup, canImport else { return }
         backupStatus = nil
         importingBackup = true
         let categories = importSelection
+        let password = categories.contains(.clipboard) ? importPassword : ""
         Task {
-            defer {
-                discardPreview()
-                backupFile = nil
-                importingBackup = false
-            }
+            defer { importingBackup = false }
             if categories.contains(.customCommands) {
                 guard
                     await BackupActions.confirmExecutableImport(
@@ -286,7 +321,9 @@ struct BackupSettingsView: View {
                 else { return }
             }
             do {
-                let report = try await mainApp.runBackup(.apply(preview.id, categories))
+                let report = try await mainApp.runBackup(.apply(preview.id, categories, passphrase: password))
+                discardPreview()
+                backupFile = nil
                 navigation.finishedImport(report)
             } catch is CancellationError {
             } catch {
@@ -296,6 +333,7 @@ struct BackupSettingsView: View {
     }
 
     private func discardPreview() {
+        importPassword = ""
         if let preview { mainApp.send(.discardBackup(preview.id)) }
         preview = nil
     }
