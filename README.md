@@ -38,8 +38,7 @@ that require a file path cannot use them directly.
 Homebrew and the official Tinycast downloads install upstream. To run this version, build from
 source on an Apple silicon Mac with macOS 26 or newer and Xcode 27 with Swift 6.4 or newer.
 
-1. Clone [this repository](https://github.com/Giggiux/tinycast). While [PR #1](https://github.com/Giggiux/tinycast/pull/1)
-   is open, check out `clipboard-encryption`.
+1. Clone [this repository](https://github.com/Giggiux/tinycast).
 2. Create the [local signing identity](docs/signing.md#1-create-the-tinycast-self-signed-identity-once)
    if you don’t already have one, then follow the [Release build and launch steps](docs/fork.md#build-a-local-copy).
    Keep using the same identity for rebuilds. The self-signed build requires no paid Apple Developer membership.
